@@ -16,3 +16,10 @@ More advanced lab that implements the concept of MapReduce from the
 [google research paper](https://static.googleusercontent.com/media/research.google.com/en//archive/mapreduce-osdi04.pdf).
 This lab calls application Map and Reduce functions and also a main coordinator process that manages scheduling
 tasks to workers and dealing with failed workers.
+
+### Lab 3: Chord
+
+This lab implements the [Chord paper](http://www.cs.berkeley.edu/~istoica/papers/2003/chord-ton.pdf) from scratch
+which is a simple distributed storage system. There are additional advanced sections that include merging Chord
+and Kademlia which is based on the [paper](https://pdos.csail.mit.edu/~petar/papers/maymounkov-kademlia-lncs.pdf).
+Kademlia is another peer-to-peer distributed hash table which aims to outperform Chord.
