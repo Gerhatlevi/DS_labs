@@ -229,7 +229,7 @@ func (worker *WorkerState) handleReduce(reply WorkerReply, reducef func(string, 
 		intermediateReply := IntermediateFileReply{
 			BufferedData: make(map[int][]byte),
 		}
-		if err := call("WorkerState.GetIntermediateFiles", &intermediateArgs, &intermediateReply, loc.FormatAddress()); err != nil {
+		if err := call("WorkerState.GetIntermediateFiles", &intermediateArgs, &intermediateReply, loc.FormatAddress()); err == nil {
 			for mapId, fileBytes := range intermediateReply.BufferedData {
 				// update the data from the other worker
 				intermediate[mapId] = updateKVPairs(bytes.NewReader(fileBytes), intermediate[mapId])
@@ -248,7 +248,7 @@ func (worker *WorkerState) handleReduce(reply WorkerReply, reducef func(string, 
 				WorkerID: workerId,
 			}
 			recomputeReply := SuccessReply{}
-			if err := call("Coordinator.RecomputeWork", &recomputeArgs, &recomputeReply, worker.coordinatorAddress); err != nil {
+			if err := call("Coordinator.RecomputeWork", &recomputeArgs, &recomputeReply, worker.coordinatorAddress); err == nil {
 				// NOTE: could do something here for if the coordinator reported a failure
 				log.Printf("Triggered Recompute Work for ID: %s, %t", workerId, recomputeReply.Success)
 			} else {

@@ -8,8 +8,6 @@ package mr
 
 import (
 	"fmt"
-	"os"
-	"strconv"
 )
 
 // Design communicatin
@@ -19,15 +17,17 @@ type TaskType int
 const (
 	MapTask TaskType = iota // enum in go lol who came up with it
 	ReduceTask
-	WaitTask // Wait for all map tasks to be finished
+	WaitTask // Wait for all map or reduce tasks to be finished
 	ExitTask
 )
 
+// Worker registering to Coordinator with its IP and Port number
 type WorkerRegisterArgs struct {
 	IpAddress string
 	Port      int
 }
 
+// For registering Worker is assigned a unique ID
 type WorkerRegisterReply struct {
 	WorkerID string
 }
@@ -68,7 +68,7 @@ type WorkerReply struct {
 	FileName      string               // only for map tasks
 	NReduce       int                  // used in map to know the number of buckets
 	NMap          int                  // used in reduce to know the number of output files from map
-	FileLocations map[int]FileLocation // used in reduce to lookup intermediate data locations
+	FileLocations map[int]FileLocation // used in reduce to lookup intermediate data locations, maps map Id to actual locations
 }
 
 // Used for workers to communicate with each other to get all intermediate files for a job
@@ -95,14 +95,4 @@ type EmptyArgs struct {
 
 type SuccessReply struct {
 	Success bool
-}
-
-// Cook up a unique-ish UNIX-domain socket name
-// in /var/tmp, for the coordinator.
-// Can't use the current directory since
-// Athena AFS doesn't support UNIX-domain sockets.
-func coordinatorSock() string {
-	s := "/var/tmp/5840-mr-"
-	s += strconv.Itoa(os.Getuid())
-	return s
 }

@@ -438,11 +438,10 @@ func (c *Coordinator) CompleteWork(args *WorkerArgs, reply *WorkerReply) error {
 	if args.TaskType == ReduceTask {
 		// write the final reduce output data to disk
 		out, err := os.Create(fmt.Sprintf("mr-out-%d", args.TaskID))
-		defer out.Close()
-
 		if err != nil {
 			return err
 		}
+		defer out.Close()
 
 		if _, err := out.Write(args.ReduceTaskData); err != nil {
 			return err

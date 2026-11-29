@@ -1,0 +1,33 @@
+LATE = Longest Approximate Time to End
+Speculative copy of the tasks that will presumably finish farthest into the future
+ProgressRate = ProgressScore/T
+T = amount of time task has been running for
+Time to Complete = (1 - ProgressScore) / ProgressRate
+ProgressScore is between 0 and 1
+For map tasks: 0.25 if file read, 0,5 after map function, 0.5-0.95 lineraly based on computed work of file writing, 1 when all files are ready and renamed
+For reduce tasks: 0-0.33 copy phase, 0.66 sorted, 0.66-0.95 lineraly for reduce function, 1 if all files are ready
+Speculative copy work only on fast workers
+SlowNodeThreshold - sum of completed job is above this threshold (LATE) - average progress rate should be higher than this (our)
+SlowTaskThreshold - progress rate to be considered slow (LATE) - TimeToComplete should be higher than this (our)
+Advantage:  it will relaunch only the slowest tasks, LATE speculatively executes only tasks that will improve job response time, rather than any slow tasks
+
+Workers asking for job -> reduce task is coming: get address:ip to locate the other workers who did the map tasks and RPC them
+
+Sorting is needed: many different keys map to the same reduce task
+
+Master data structure: 
+- state of map and reduce tasks
+- stores locations of the intermediate files (and size)
+
+Reduce tasks send outfiles back to coordinator
+
+env variables to set up: for example whether to use LATE or not
+
+task priority:
+1. Any failed task
+2. Idle tasks
+3. Speculative tasks 
+
+Straggler : When a task’s progress score is less than the average for its category minus 0.2, and the task has run for at least one minute
+
+The RPC mechanism allows one machine to call a function on another machine as if it were calling a remote service. Its over TCP
