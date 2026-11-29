@@ -5,7 +5,182 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"math/big"
 )
+
+// Information needed to indentify and contact a Chord node
+type NodeRef struct {
+	// Concatenation of ip and port: "<IP>:<Port>"
+	Address string
+	ID      *big.Int
+}
+
+// The state of a Chord node
+type Node struct {
+	SelfRef     NodeRef
+	Successors  []NodeRef
+	Predecessor *NodeRef
+	FingerTable []NodeRef
+
+	Files map[string]string
+}
+
+type FindSuccessorRequest struct {
+	ID *big.Int
+}
+
+type FindSuccessorReply struct {
+	Found bool
+	Node  NodeRef
+}
+
+func call(address string, method string, request interface{}, reply interface{}) error
+
+func (n *Node) findSuccessor(id *big.Int) (bool, NodeRef) {
+	if len(n.Successors) == 0 {
+		return false, n.SelfRef
+	}
+
+	successor := n.Successors[0]
+
+	// ID belongs to (self, successor]
+	if between(id, n.SelfRef.ID, successor.ID, true) {
+		return true, successor
+	}
+
+	// ID is not in this node's immediate range.
+	// Return a node closer to the target.
+	next := n.closestPrecedingNode(id)
+
+	return false, next
+}
+
+// closestPrecedingNode returns the closest known node
+// that precedes id on the Chord ring.
+func (n *Node) closestPrecedingNode(id *big.Int) NodeRef {
+	// Search finger table from highest index to lowest.
+	for i := len(n.FingerTable) - 1; i >= 1; i-- {
+		finger := n.FingerTable[i]
+
+		if finger.ID == nil {
+			continue
+		}
+
+		// Check whether finger is in (self, id).
+		if between(finger.ID, n.SelfRef.ID, id, false) {
+			return finger
+		}
+	}
+
+	// If no suitable finger was found, use the successor.
+	if len(n.Successors) > 0 {
+		return n.Successors[0]
+	}
+
+	// If there is no successor, this node is alone in the ring.
+	return n.SelfRef
+}
+
+// find iteratively searches the Chord ring for the successor of id.
+// It starts at the given node and follows referrals until the owner is found.
+func (n *Node) find(id *big.Int, start NodeRef) (NodeRef, error) {
+	current := start
+
+	const maxSteps = 256
+
+	for i := 0; i < maxSteps; i++ {
+		var reply FindSuccessorReply
+
+		request := FindSuccessorRequest{
+			ID: id,
+		}
+
+		// Ask the current node to find the successor or
+		// suggest a better node to continue the search.
+		err := call(
+			current.Address,
+			"FindSuccessor",
+			request,
+			&reply,
+		)
+
+		if err != nil {
+			return NodeRef{}, fmt.Errorf(
+				"lookup failed contacting %s: %w",
+				current.Address,
+				err,
+			)
+		}
+
+		// If the current node found the owner, return it.
+		if reply.Found {
+			return reply.Node, nil
+		}
+
+		// Otherwise, continue searching from the suggested node.
+		nextNode := reply.Node
+
+		if nextNode.ID == nil {
+			return NodeRef{}, fmt.Errorf(
+				"node %s returned an invalid referral",
+				current.Address,
+			)
+		}
+
+		// Prevent getting stuck contacting the same node.
+		if nextNode.Address == current.Address {
+			return NodeRef{}, fmt.Errorf(
+				"lookup stalled at node %s",
+				current.Address,
+			)
+		}
+
+		current = nextNode
+	}
+
+	return NodeRef{}, fmt.Errorf(
+		"lookup failed: exceeded maximum of %d steps",
+		maxSteps,
+	)
+}
+
+func (n *Node) FindSuccessor(
+	req FindSuccessorRequest,
+	reply *FindSuccessorReply,
+) error {
+	found, next := n.findSuccessor(req.ID)
+
+	reply.Found = found
+	reply.Node = next
+
+	return nil
+}
+
+func hashString(input string) *big.Int {
+	hasher := sha1.New()
+	hasher.Write([]byte(input))
+	return new(big.Int).SetBytes(hasher.Sum(nil))
+}
+
+const m = 160 // Keysize in bits, from the paper's notation
+var two = big.NewInt(2)
+var hashMod = new(big.Int).Exp(two, big.NewInt(m), nil)
+
+func jump(id *big.Int, fingerEntry int) *big.Int {
+	fingerEntryMinus1 := big.NewInt(int64(fingerEntry) - 1)
+	jump := new(big.Int).Exp(two, fingerEntryMinus1, nil)
+	sum := new(big.Int).Add(id, jump)
+
+	return new(big.Int).Mod(sum, hashMod)
+}
+
+func between(value, start, end *big.Int, inclusive bool) bool {
+	if end.Cmp(start) > 0 {
+		return (start.Cmp(value) < 0 && value.Cmp(end) < 0) || (inclusive && value.Cmp(end) == 0)
+	} else {
+		return start.Cmp(value) < 0 || value.Cmp(end) < 0 || (inclusive && value.Cmp(end) == 0)
+	}
+}
 
 func main() {
 	// handle the command line arguments for Chord
