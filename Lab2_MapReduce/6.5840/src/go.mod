@@ -1,5 +1,5 @@
 module 6.5840
 
-go 1.15
+go 1.27
 
 require github.com/google/uuid v1.6.0

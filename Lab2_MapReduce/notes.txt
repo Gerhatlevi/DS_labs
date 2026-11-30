@@ -15,7 +15,7 @@ Workers asking for job -> reduce task is coming: get address:ip to locate the ot
 
 Sorting is needed: many different keys map to the same reduce task
 
-Master data structure: 
+Master data structure:
 - state of map and reduce tasks
 - stores locations of the intermediate files (and size)
 
@@ -26,8 +26,18 @@ env variables to set up: for example whether to use LATE or not
 task priority:
 1. Any failed task
 2. Idle tasks
-3. Speculative tasks 
+3. Speculative tasks
 
 Straggler : When a task’s progress score is less than the average for its category minus 0.2, and the task has run for at least one minute
 
 The RPC mechanism allows one machine to call a function on another machine as if it were calling a remote service. Its over TCP
+
+---
+Running the jobs in a docker container.
+
+1. Go into the source main folder: `cd 6.5840/src/main`
+2. Build the Docker image as usual: `docker build -t mapreduce .`
+3. Once built, run the docker image in interactive mode: `docker run -it --entrypoint sh mapreduce`
+4. From there, you are in an interactive bash session and can freely run the coordinator or worker as usual: `source coordinator-envrc && ./mrcoordinator pg-*`
+
+For triggering a speculative job, it's best to run one worker with `STRAGGLE_RATE=500`

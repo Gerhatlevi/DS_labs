@@ -20,6 +20,7 @@ import (
 )
 
 const DEFAULT_WORKER_RPC_PORT = "5555"
+const DEFAULT_COORDINATOR_ADDRESS = "localhost:1234"
 
 type WorkerState struct {
 	mu                 sync.Mutex
@@ -60,6 +61,8 @@ func ihash(key string) int {
 	return int(h.Sum32() & 0x7fffffff)
 }
 
+// Helper function to facilitate fully reading a file from disk. Used primarily
+// for sending intermediate data to other workers that require reduce job data.
 func readFile(fileName string) ([]byte, error) {
 	file, err := os.Open(fileName)
 	if err != nil {
@@ -101,6 +104,9 @@ func (worker *WorkerState) sendStatusUpdate(progressScore float64, taskType Task
 	}
 }
 
+// Helper function to facilitate the actual work regarding the Map function job. This function also
+// handles sending periodic status updates based on the amount of work that has been completed. There
+// are also artificial straggle sleeps placed around in case STRAGGLE_RATE=X has been provided.
 func (worker *WorkerState) handleMap(reply WorkerReply, mapf func(string, string) []KeyValue) error {
 	progressScore := 0.0
 	worker.sendStatusUpdate(progressScore, MapTask, reply.TaskID)
@@ -182,6 +188,9 @@ func (worker *WorkerState) handleMap(reply WorkerReply, mapf func(string, string
 	return nil
 }
 
+// Helper function abstraction to handle appending all of the intermediate
+// key value pairs from the intermediate data into a global list of all the
+// key value pairs for this reduce job.
 func updateKVPairs(reader io.Reader, intermediate []KeyValue) []KeyValue {
 	dec := json.NewDecoder(reader)
 	for {
@@ -195,6 +204,10 @@ func updateKVPairs(reader io.Reader, intermediate []KeyValue) []KeyValue {
 	return intermediate
 }
 
+// Facilitates the work for the actual reduce job. This includes figuring out where to collect data for this reduce
+// task id which may already live on this machine. If not, then it calls the other worker to facilitate collecting
+// the intermediate files from that worker node. Similar straggle sleeps and status update calls are made to the
+// Coordinator periodically according to the LATE scheduler paper.
 func (worker *WorkerState) handleReduce(reply WorkerReply, reducef func(string, []string) string) (string, error) {
 	progressScore := 0.0
 	intermediate := make(map[int][]KeyValue)
@@ -229,18 +242,28 @@ func (worker *WorkerState) handleReduce(reply WorkerReply, reducef func(string, 
 		intermediateReply := IntermediateFileReply{
 			BufferedData: make(map[int][]byte),
 		}
-		if err := call("WorkerState.GetIntermediateFiles", &intermediateArgs, &intermediateReply, loc.FormatAddress()); err == nil {
-			for mapId, fileBytes := range intermediateReply.BufferedData {
-				// update the data from the other worker
-				intermediate[mapId] = updateKVPairs(bytes.NewReader(fileBytes), intermediate[mapId])
-			}
 
-			// calculate the progress for this section and report it to the coordinator
-			idx += 1
-			progressScore = (idx / mapSize) * 0.33333
-			worker.sendStatusUpdate(progressScore, ReduceTask, reply.TaskID)
-			worker.straggle()
-		} else {
+		gotIntermediateFiles := false
+		for i := 0; i < 5; i++ {
+			if err := call("WorkerState.GetIntermediateFiles", &intermediateArgs, &intermediateReply, loc.FormatAddress()); err == nil {
+				for mapId, fileBytes := range intermediateReply.BufferedData {
+					// update the data from the other worker
+					intermediate[mapId] = updateKVPairs(bytes.NewReader(fileBytes), intermediate[mapId])
+				}
+
+				// calculate the progress for this section and report it to the coordinator
+				idx += 1
+				progressScore = (idx / mapSize) * 0.33333
+				worker.sendStatusUpdate(progressScore, ReduceTask, reply.TaskID)
+				worker.straggle()
+				gotIntermediateFiles = true
+				break
+			}
+			time.Sleep(time.Duration(i) * time.Second)
+		}
+
+		// recompute the work for the node we detected was downed
+		if !gotIntermediateFiles {
 			// if we failed to get the work, we need to tell the coordinator to recompute
 			// the work and then we wait and try to get all the data again later
 			// hard abort the task
@@ -250,7 +273,9 @@ func (worker *WorkerState) handleReduce(reply WorkerReply, reducef func(string, 
 			recomputeReply := SuccessReply{}
 			if err := call("Coordinator.RecomputeWork", &recomputeArgs, &recomputeReply, worker.coordinatorAddress); err == nil {
 				// NOTE: could do something here for if the coordinator reported a failure
-				log.Printf("Triggered Recompute Work for ID: %s, %t", workerId, recomputeReply.Success)
+				if DEBUG {
+					log.Printf("Triggered Recompute Work for ID: %s, %t", workerId, recomputeReply.Success)
+				}
 			} else {
 				// failed to reach the coordinator, ignore this and let the next reduce job report the error
 				// to the coordinator when it reaches the same issue
@@ -343,7 +368,19 @@ func (worker *WorkerState) handleReduce(reply WorkerReply, reducef func(string, 
 	return finalName, os.Rename(tmpName, finalName)
 }
 
+// This function handles the initial work setup for this Worker thread. Look for
+// environment variables and use default ones if not supplied. This also attempts to
+// register itself with the provided coordinator and if a connection is refused, this
+// worker terminates. It will not progress until it can first register itself.
 func initializeWorkerState() *WorkerState {
+	if debugEnv := os.Getenv("DEBUG"); debugEnv == "true" {
+		DEBUG = true
+	}
+
+	if unixsockEnv := os.Getenv("UNIXSOCK"); unixsockEnv == "false" {
+		UNIXSOCK = false
+	}
+
 	ipAddress := os.Getenv("WORKER_IP_ADDR")
 	if ipAddress == "" {
 		// default to getting the default ip address for the main interface
@@ -359,9 +396,12 @@ func initializeWorkerState() *WorkerState {
 	}
 
 	rpcEnvVar := os.Getenv("WORKER_RPC_PORT")
+	isUserSpecifiedPort := true
 	if rpcEnvVar == "" {
 		rpcEnvVar = DEFAULT_WORKER_RPC_PORT
+		isUserSpecifiedPort = false
 	}
+
 	servePort, err := strconv.Atoi(rpcEnvVar)
 	if err != nil {
 		log.Fatal("failed to parse environment var WORKER_RPC_PORT, should be valid port example: WORKER_RPC_PORT=5555")
@@ -369,7 +409,7 @@ func initializeWorkerState() *WorkerState {
 
 	coordinatorAddress := os.Getenv("COORDINATOR_ADDRESS")
 	if coordinatorAddress == "" {
-		log.Fatal("COORDINATOR_ADDRESS environment variable must be set and include port info like 'localhost:1234'")
+		coordinatorAddress = DEFAULT_COORDINATOR_ADDRESS
 	}
 
 	straggleRate := 0
@@ -379,7 +419,9 @@ func initializeWorkerState() *WorkerState {
 		}
 	}
 
-	log.Printf("Setup worker with address: %s:%d\nConnecting to coordinator: %s\nWith straggle rate: %d ms\n", ipAddress, servePort, coordinatorAddress, straggleRate)
+	if DEBUG {
+		log.Printf("Setup worker with address: %s:%d\nConnecting to coordinator: %s\nWith straggle rate: %d ms\n", ipAddress, servePort, coordinatorAddress, straggleRate)
+	}
 
 	worker := WorkerState{
 		mapIDs:             []int{},
@@ -390,18 +432,54 @@ func initializeWorkerState() *WorkerState {
 		jobDone:            false,
 	}
 
+	// attempt to setup the default worker rpc server on this port and increment one
+	// per attempt until we find a port that works by default
+	rpc.Register(&worker)
+	rpc.HandleHTTP()
+
+	success := false
+	for i := 0; i < 100; i++ {
+		// listen for rpc calls from other workers and deliver intermediate files
+		if err := worker.server(); err != nil {
+			if isUserSpecifiedPort {
+				log.Fatalf("Failed to setup listener on port: %s", err)
+			}
+			// keep incrementing the port until we find a valid port, hopefully...
+			worker.servePort += 1
+		} else {
+			success = true
+			break
+		}
+	}
+
+	if !success {
+		log.Fatal("Could not find a port to serve this worker RPC server on. Specify a valid open port")
+	}
+
 	// actually register this worker with the coordinator to get uuid information
 	args := WorkerRegisterArgs{
 		IpAddress: ipAddress,
 		Port:      servePort,
 	}
 	reply := WorkerRegisterReply{}
-	if err := call("Coordinator.RegisterWorker", &args, &reply, worker.coordinatorAddress); err == nil {
-		worker.registered = true
-		worker.uuid = reply.WorkerID
-		log.Printf("Registered with UUID: %s", worker.uuid)
-	} else {
-		log.Fatal("Failed to register worker with coordinator:", err)
+	connected := false
+	for i := 0; i < 5; i++ {
+		if err := call("Coordinator.RegisterWorker", &args, &reply, worker.coordinatorAddress); err == nil {
+			worker.registered = true
+			worker.uuid = reply.WorkerID
+			if DEBUG {
+				log.Printf("Registered with UUID: %s", worker.uuid)
+			}
+			connected = true
+			break
+		} else {
+			// linear backoff sleep waiting to connect to Coordinator
+			time.Sleep(time.Duration(i) * time.Second)
+		}
+	}
+
+	if !connected {
+		log.Fatal("Failed to register worker with coordinator")
 		return nil
 	}
 
@@ -413,15 +491,16 @@ func Worker(mapf func(string, string) []KeyValue,
 	reducef func(string, []string) string) {
 
 	worker := initializeWorkerState()
-	// listen for rpc calls from other workers and deliver intermediate files
-	worker.server()
 
 	for {
 		// introduce some straggle effect if configured
+		worker.mu.Lock()
 		if worker.jobDone {
+			worker.mu.Unlock()
 			return
 		}
-		worker.straggle()
+		worker.mu.Unlock()
+
 		args := WorkerArgs{
 			WorkerID: worker.uuid,
 		}
@@ -432,6 +511,8 @@ func Worker(mapf func(string, string) []KeyValue,
 			time.Sleep(2 * time.Second)
 			continue
 		}
+
+		worker.straggle()
 
 		switch reply.TaskType {
 		case MapTask:
@@ -455,9 +536,12 @@ func Worker(mapf func(string, string) []KeyValue,
 					} else if strings.Contains(err.Error(), "connection refused") {
 						time.Sleep(1 * time.Second)
 						// we could have been terminated during this time
+						worker.mu.Lock()
 						if worker.jobDone {
+							worker.mu.Unlock()
 							return
 						}
+						worker.mu.Unlock()
 					} else {
 						break
 					}
@@ -481,9 +565,12 @@ func Worker(mapf func(string, string) []KeyValue,
 						} else if strings.Contains(err.Error(), "connection refused") {
 							time.Sleep(1 * time.Second)
 							// we could have been terminated during this time
+							worker.mu.Lock()
 							if worker.jobDone {
+								worker.mu.Unlock()
 								return
 							}
+							worker.mu.Unlock()
 						} else {
 							break
 						}
@@ -499,14 +586,13 @@ func Worker(mapf func(string, string) []KeyValue,
 }
 
 // start a thread that listens for RPCs from other workers and coordinator
-func (worker *WorkerState) server() {
-	rpc.Register(worker)
-	rpc.HandleHTTP()
+func (worker *WorkerState) server() error {
 	l, e := net.Listen("tcp", fmt.Sprintf(":%d", worker.servePort))
 	if e != nil {
-		log.Fatal("listen error:", e)
+		return e
 	}
 	go http.Serve(l, nil)
+	return nil
 }
 
 // GetIntermediateFiles looks up the local intermediate files that were computed as part of the map task ran on
@@ -532,6 +618,9 @@ func (worker *WorkerState) GetIntermediateFiles(args *IntermediateFileArgs, repl
 // job has completed. The Worker should continue working until it hears this message
 // from the Coordinator so it can distinguish between a Coordinator failure and completion
 func (worker *WorkerState) TerminateJob(args *EmptyArgs, reply *SuccessReply) error {
+	worker.mu.Lock()
+	defer worker.mu.Unlock()
+
 	worker.jobDone = true
 	reply.Success = true
 	return nil
@@ -541,9 +630,14 @@ func (worker *WorkerState) TerminateJob(args *EmptyArgs, reply *SuccessReply) er
 // usually returns true.
 // returns false if something goes wrong.
 func call(rpcname string, args interface{}, reply interface{}, addr string) error {
-	//sockname := coordinatorSock()
-	//c, err := rpc.DialHTTP("unix", sockname)
-	c, err := rpc.DialHTTP("tcp", addr)
+	var c *rpc.Client
+	var err error
+	if UNIXSOCK {
+		sockname := coordinatorSock()
+		c, err = rpc.DialHTTP("unix", sockname)
+	} else {
+		c, err = rpc.DialHTTP("tcp", addr)
+	}
 	if err != nil {
 		return err
 	}

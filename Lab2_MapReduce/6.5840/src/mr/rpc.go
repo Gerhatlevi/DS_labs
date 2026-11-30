@@ -8,9 +8,17 @@ package mr
 
 import (
 	"fmt"
+	"os"
+	"strconv"
 )
 
-// Design communicatin
+// used for printing verbose data via env var DEBUG=true
+var DEBUG = false
+
+// used for going over the local unix sock or over ip
+var UNIXSOCK = true
+
+// Design communication
 
 type TaskType int
 
@@ -32,6 +40,8 @@ type WorkerRegisterReply struct {
 	WorkerID string
 }
 
+// Simple status updates to communicate the amount of progress completed
+// for a particular Map or Reduce task. Used in LATE scheduling.
 type StatusUpdateArgs struct {
 	WorkerID      string
 	TaskType      TaskType
@@ -39,6 +49,8 @@ type StatusUpdateArgs struct {
 	ProgressScore float64
 }
 
+// Points to the IP addr and port of the Worker that we need to collect
+// intermediate data for completing a MapReduce job
 type FileLocation struct {
 	WorkerID string
 	Address  string
@@ -86,13 +98,26 @@ type IntermediateFileReply struct {
 	BufferedData map[int][]byte
 }
 
+// Used for telling the Coordinator which node it needs to recompute work for.
 type RecomputeWorkArgs struct {
 	WorkerID string
 }
 
+// Helpful RPC for sending args that do not require any input
 type EmptyArgs struct {
 }
 
+// Helpful RPC struct for just sending a success message
 type SuccessReply struct {
 	Success bool
+}
+
+// Cook up a unique-ish UNIX-domain socket name
+// in /var/tmp, for the coordinator.
+// Can't use the current directory since
+// Athena AFS doesn't support UNIX-domain sockets.
+func coordinatorSock() string {
+	s := "/var/tmp/5840-mr-"
+	s += strconv.Itoa(os.Getuid())
+	return s
 }

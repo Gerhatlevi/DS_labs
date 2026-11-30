@@ -17,26 +17,30 @@ import (
 )
 
 const DEFAULT_COORDINATOR_RPC_PORT = "1234"
-const SNAPSHOT_FREQUENCY_SECONDS = 2
+const SNAPSHOT_FREQUENCY_SECONDS = 1
 
 // **************************
 // LATE scheduler parameters
 // **************************
 
-// Collected by using a threshold of STRAGGLE_RATE=100
-const SlowNodeThreshold = 0.001
+// Collected by using a threshold of STRAGGLE_RATE=50
+const SlowWorkerAverageThreshold = 0.0015
 
-// Task should be completed longer than 500 ms
-const SlowTaskThreshold = 500
+// Task should be moving reasonably quickly
+const SlowTaskThreshold = 0.001
 
 type TaskStatus int
 
+// These TaskStatus values come directly from the MapReduce paper.
 const (
 	Idle TaskStatus = iota
 	InProgress
 	Completed
 )
 
+// High level structure to maintain all the WorkerData for a registered Worker.
+// This also includes all of the Map and Reduce tasks that have been assigned to this
+// worker as well as a uuid to identify this worker in the main Coordinator struct.
 type WorkerData struct {
 	IpAddr              string
 	IpPort              int
@@ -46,10 +50,16 @@ type WorkerData struct {
 	ReduceTaskIDs       map[int]struct{}
 }
 
+// Helper function to pretty print the WorkerData address to pass along the
+// locations for workers to access intermediate data.
 func (w *WorkerData) FormatAddress() string {
 	return fmt.Sprintf("%s:%d", w.IpAddr, w.IpPort)
 }
 
+// The Task struct is used for maintaining all information needed for managing
+// Map and Reduce tasks in the Coordinator. ProgressScore, ProgressRate, and
+// TimeToCompletionMillis are used as part of LATE scheduling to determine
+// when and if to kick off a speculative job to complete the work faster.
 type Task struct {
 	Status                 TaskStatus
 	FileName               string // only for map tasks
@@ -61,21 +71,24 @@ type Task struct {
 	StartTime              time.Time
 }
 
+// Main Coordinator state that maintains all of the map and reduce tasks
+// as well as all of the registered Workers so they can communicate to each
+// other when collecting the intermediate files from their nodes.
 type Coordinator struct {
 	// since every RPC is a different goroutine we have to make sure at one given time only 1 R/W the tasks arrays
-	mu                   sync.Mutex
-	Workers              map[string]WorkerData
-	MapTasks             []Task
-	ReduceTasks          []Task
-	CompletedReduceCount int
-	NumMap               int
-	NumReduce            int
-	AllDone              bool
-	ServePort            int
-	UseLATE              bool
+	mu                  sync.Mutex
+	Workers             map[string]WorkerData
+	MapTasks            []Task
+	ReduceTasks         []Task
+	CompletedReduceJobs map[int]struct{}
+	NumMap              int
+	NumReduce           int
+	AllDone             bool
+	ServePort           int
+	UseLATE             bool
 }
 
-const coordinatorCheckpointFile = "Coordinator.checkpoint"
+const coordinatorCheckpointFile = "mr-coordinator.checkpoint"
 
 // Helper function to calculate the average progress rate for a particular worker
 // and returns that average. To be used in LATE scheduler calculations.
@@ -83,17 +96,17 @@ func computeAverageProgressRate(c *Coordinator, worker *WorkerData) float64 {
 	averageProgressRate := 0.0
 	totalJobs := 0.0
 	for mapTaskID := range worker.MapTaskIDs {
-		totalJobs += 1
 		// only count these jobs if they didn't get co-opted by a speculative job
-		if c.MapTasks[mapTaskID].WorkerID == worker.WorkerID {
+		if c.MapTasks[mapTaskID].WorkerID == worker.WorkerID && c.MapTasks[mapTaskID].Status == Completed {
 			averageProgressRate += c.MapTasks[mapTaskID].ProgressRate
+			totalJobs += 1
 		}
 	}
 	for reduceTaskID := range worker.ReduceTaskIDs {
-		totalJobs += 1
 		// only count these jobs if they didn't get co-opted by a speculative job
-		if c.ReduceTasks[reduceTaskID].WorkerID == worker.WorkerID {
+		if c.ReduceTasks[reduceTaskID].WorkerID == worker.WorkerID && c.ReduceTasks[reduceTaskID].Status == Completed {
 			averageProgressRate += c.ReduceTasks[reduceTaskID].ProgressRate
+			totalJobs += 1
 		}
 	}
 
@@ -162,7 +175,9 @@ func (c *Coordinator) RegisterWorker(args *WorkerRegisterArgs, reply *WorkerRegi
 
 	// worker should use this uuid for reporting status information
 	reply.WorkerID = uuid
-	log.Printf("new uuid: %s, ip: %s, port: %d", uuid, c.Workers[uuid].IpAddr, c.Workers[uuid].IpPort)
+	if DEBUG {
+		log.Printf("new uuid: %s, ip: %s, port: %d", uuid, c.Workers[uuid].IpAddr, c.Workers[uuid].IpPort)
+	}
 	return nil
 }
 
@@ -235,21 +250,23 @@ func (c *Coordinator) UpdateTaskStatus(args *StatusUpdateArgs, reply *SuccessRep
 	// (1 − ProgressScore)/ProgressRate. This assumes that tasks make progress at a roughly constant rate.
 	//
 	// This information will be used in scheduling speculative jobs in the GetWork function
-	task.ProgressScore = args.ProgressScore
+	task.ProgressScore = max(args.ProgressScore, 0.001)
 	task.ProgressRate = task.ProgressScore / float64(time.Since(task.StartTime).Milliseconds())
 	task.TimeToCompletionMillis = (1 - task.ProgressScore) / task.ProgressRate
 
 	// also update the worker average progress rate
-	worker := c.Workers[args.WorkerID]
-	worker.AverageProgressRate = computeAverageProgressRate(c, &worker)
-	c.Workers[args.WorkerID] = worker
+	//worker := c.Workers[args.WorkerID]
+	// worker.AverageProgressRate = computeAverageProgressRate(c, &worker)
+	//c.Workers[args.WorkerID] = worker
 	return nil
 }
 
+// Helper function that properly sets up the WorkerReply reply value based on the desired task data.
 func (c *Coordinator) startTask(task *Task, reply *WorkerReply, workerID string, taskType TaskType) {
 	task.Status = InProgress
 	task.WorkerID = workerID
 	task.StartTime = time.Now()
+
 	// add this task id to the worker MapTasks for lookup and calculations later
 	switch taskType {
 	case MapTask:
@@ -271,13 +288,13 @@ func (c *Coordinator) startTask(task *Task, reply *WorkerReply, workerID string,
 	reply.NMap = c.NumMap
 }
 
-// Used for trying to kick off a speculative job. The worker node must be considered a "fast node"
+// Used for trying to kick off a speculative job. The worker must be considered a "fast worker"
 // or rather not a "straggler" which is defined here by if the AverageProgressRate is
 // greater than our slow node threshold. Then the task must be in progress and the time
 // to completion must meet our criteria for being worth recomputing based on the SlowTaskThreshold.
 func (c *Coordinator) shouldStartSpeculative(task *Task, workerID string) bool {
-	if c.UseLATE && c.Workers[workerID].AverageProgressRate > SlowNodeThreshold {
-		if task.Status == InProgress && task.TimeToCompletionMillis > SlowTaskThreshold {
+	if c.UseLATE && c.Workers[workerID].AverageProgressRate > SlowWorkerAverageThreshold {
+		if task.Status == InProgress && task.ProgressRate < SlowTaskThreshold {
 			return true
 		}
 	}
@@ -297,7 +314,7 @@ func (c *Coordinator) GetWork(args *WorkerArgs, reply *WorkerReply) error {
 	// ********************************************
 	// check if we have any map jobs first that need to be completed
 	allMapsDone := true
-	longestEstimatedTask := &c.MapTasks[0]
+	longestEstimatedSlowTask := &c.MapTasks[0]
 	for i := range c.MapTasks {
 		mapTask := &c.MapTasks[i]
 		if mapTask.Status != Completed {
@@ -305,15 +322,24 @@ func (c *Coordinator) GetWork(args *WorkerArgs, reply *WorkerReply) error {
 		}
 
 		// used to collect the longest estimated task for speculation later if all tasks are currently running
-		if c.UseLATE && mapTask.Status == InProgress && mapTask.TimeToCompletionMillis > longestEstimatedTask.TimeToCompletionMillis {
-			longestEstimatedTask = mapTask
+		if c.UseLATE && mapTask.Status == InProgress {
+			// update this task to include the progress rate over time in case the worker isn't updating very regularly
+			mapTask.ProgressRate = mapTask.ProgressScore / float64(time.Since(mapTask.StartTime).Milliseconds())
+			mapTask.TimeToCompletionMillis = (1 - mapTask.ProgressScore) / mapTask.ProgressRate
+
+			if mapTask.TimeToCompletionMillis > longestEstimatedSlowTask.TimeToCompletionMillis &&
+				mapTask.ProgressRate < SlowTaskThreshold {
+				longestEstimatedSlowTask = mapTask
+			}
 		}
 
 		if mapTask.Status == Idle ||
 			// backup jobs if it took longer than 10 seconds by default
 			(!c.UseLATE && mapTask.Status == InProgress && time.Since(mapTask.StartTime) > 10*time.Second) {
 			if mapTask.Status == InProgress {
-				log.Printf("Kicking off a backup job for MapTask: %d", mapTask.TaskID)
+				if DEBUG {
+					log.Printf("Kicking off a backup job for MapTask: %d", mapTask.TaskID)
+				}
 			}
 			c.startTask(mapTask, reply, args.WorkerID, MapTask)
 			return nil
@@ -322,9 +348,11 @@ func (c *Coordinator) GetWork(args *WorkerArgs, reply *WorkerReply) error {
 
 	// make the worker wait if we are still working on the map phase
 	if !allMapsDone {
-		if c.shouldStartSpeculative(longestEstimatedTask, args.WorkerID) {
-			log.Printf("Kicking off a speculative job for MapTask: %d", longestEstimatedTask.TaskID)
-			c.startTask(longestEstimatedTask, reply, args.WorkerID, MapTask)
+		if c.shouldStartSpeculative(longestEstimatedSlowTask, args.WorkerID) {
+			if DEBUG {
+				log.Printf("Kicking off a speculative job for MapTask: %d", longestEstimatedSlowTask.TaskID)
+			}
+			c.startTask(longestEstimatedSlowTask, reply, args.WorkerID, MapTask)
 		} else {
 			reply.TaskType = WaitTask
 		}
@@ -336,7 +364,7 @@ func (c *Coordinator) GetWork(args *WorkerArgs, reply *WorkerReply) error {
 	// ********************************************
 	// start giving out the reduce jobs since we know the map stage is complete
 	allReducesDone := true
-	longestEstimatedTask = &c.ReduceTasks[0]
+	longestEstimatedSlowTask = &c.ReduceTasks[0]
 	for i := range c.ReduceTasks {
 		reduceTask := &c.ReduceTasks[i]
 		if reduceTask.Status != Completed {
@@ -344,14 +372,23 @@ func (c *Coordinator) GetWork(args *WorkerArgs, reply *WorkerReply) error {
 		}
 
 		// used to collect the longest estimated task for speculation later if all tasks are currently running
-		if c.UseLATE && reduceTask.Status == InProgress && reduceTask.TimeToCompletionMillis > longestEstimatedTask.TimeToCompletionMillis {
-			longestEstimatedTask = reduceTask
+		if c.UseLATE && reduceTask.Status == InProgress {
+			// update this task to include the progress rate over time in case the worker isn't updating very regularly
+			reduceTask.ProgressRate = reduceTask.ProgressScore / float64(time.Since(reduceTask.StartTime).Milliseconds())
+			reduceTask.TimeToCompletionMillis = (1 - reduceTask.ProgressScore) / reduceTask.ProgressRate
+
+			if reduceTask.TimeToCompletionMillis > longestEstimatedSlowTask.TimeToCompletionMillis &&
+				reduceTask.ProgressRate < SlowTaskThreshold {
+				longestEstimatedSlowTask = reduceTask
+			}
 		}
 
 		if reduceTask.Status == Idle ||
 			(!c.UseLATE && reduceTask.Status == InProgress && time.Since(reduceTask.StartTime) > 10*time.Second) {
 			if reduceTask.Status == InProgress {
-				log.Printf("Kicking off a backup job for ReduceTask: %d", reduceTask.TaskID)
+				if DEBUG {
+					log.Printf("Kicking off a backup job for ReduceTask: %d", reduceTask.TaskID)
+				}
 			}
 			c.startTask(reduceTask, reply, args.WorkerID, ReduceTask)
 
@@ -376,9 +413,11 @@ func (c *Coordinator) GetWork(args *WorkerArgs, reply *WorkerReply) error {
 		// or rather not a "straggler" which is defined here by if the AverageProgressRate is
 		// greater than our slow node threshold. Then the task must be in progress and the time
 		// to completion must meet our criteria for being worth recomputing based on the SlowTaskThreshold.
-		if c.shouldStartSpeculative(longestEstimatedTask, args.WorkerID) {
-			log.Printf("Kicking off a speculative job for ReduceTask: %d ", longestEstimatedTask.TaskID)
-			c.startTask(longestEstimatedTask, reply, args.WorkerID, ReduceTask)
+		if c.shouldStartSpeculative(longestEstimatedSlowTask, args.WorkerID) {
+			if DEBUG {
+				log.Printf("Kicking off a speculative job for ReduceTask: %d ", longestEstimatedSlowTask.TaskID)
+			}
+			c.startTask(longestEstimatedSlowTask, reply, args.WorkerID, ReduceTask)
 		} else {
 			reply.TaskType = WaitTask
 		}
@@ -402,6 +441,8 @@ func moveStatus(task *Task) error {
 	return nil
 }
 
+// RPC that allows Workers to report when work is completed for a particular Map or Reduce
+// task that it has been assigned.
 func (c *Coordinator) CompleteWork(args *WorkerArgs, reply *WorkerReply) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -429,8 +470,6 @@ func (c *Coordinator) CompleteWork(args *WorkerArgs, reply *WorkerReply) error {
 		return err
 	}
 
-	log.Printf("Completed %s Task %d for ID: %s\nTask Progress Rate: %f, Worker Progress Rate: %f", taskName, args.TaskID, args.WorkerID, task.ProgressRate, c.Workers[args.WorkerID].AverageProgressRate)
-
 	// update the task with the worker id that completed the work.
 	// it should usually be the one that was initially assigned, but we sometimes kick
 	// off backup jobs or recompute
@@ -450,17 +489,24 @@ func (c *Coordinator) CompleteWork(args *WorkerArgs, reply *WorkerReply) error {
 			return err
 		}
 
-		c.CompletedReduceCount += 1
+		// insert this task id into the map to check the length
+		// it's possible we get results back for a speculative reduce job that was
+		// completed twice by different workers so we don't want to double count those
+		c.CompletedReduceJobs[args.TaskID] = struct{}{}
 	}
 
 	// check if this was the last reduce task we were waiting on
-	if c.CompletedReduceCount == len(c.ReduceTasks) {
+	if len(c.CompletedReduceJobs) == len(c.ReduceTasks) {
 		c.AllDone = true
 	} else {
 		// update this worker's average progress rate
 		worker := c.Workers[args.WorkerID]
 		worker.AverageProgressRate = computeAverageProgressRate(c, &worker)
 		c.Workers[args.WorkerID] = worker
+	}
+
+	if DEBUG {
+		log.Printf("Completed %s Task %d for ID: %s\nTask Progress Rate: %f, Worker Progress Rate: %f", taskName, args.TaskID, args.WorkerID, task.ProgressRate, c.Workers[args.WorkerID].AverageProgressRate)
 	}
 
 	return nil
@@ -470,10 +516,15 @@ func (c *Coordinator) CompleteWork(args *WorkerArgs, reply *WorkerReply) error {
 func (c *Coordinator) server() {
 	rpc.Register(c)
 	rpc.HandleHTTP()
-	//sockname := coordinatorSock()
-	//os.Remove(sockname)
-	//l, e := net.Listen("unix", sockname)
-	l, e := net.Listen("tcp", fmt.Sprintf(":%d", c.ServePort))
+	var l net.Listener
+	var e error
+	if UNIXSOCK {
+		sockname := coordinatorSock()
+		os.Remove(sockname)
+		l, e = net.Listen("unix", sockname)
+	} else {
+		l, e = net.Listen("tcp", fmt.Sprintf(":%d", c.ServePort))
+	}
 	if e != nil {
 		log.Fatal("listen error:", e)
 	}
@@ -491,6 +542,14 @@ func (c *Coordinator) Done() bool {
 		for _, worker := range c.Workers {
 			call("WorkerState.TerminateJob", &EmptyArgs{}, &SuccessReply{}, worker.FormatAddress())
 		}
+		// we will also delete the coordinator checkpoint file here so that it
+		// still passes local tests and also once the job is done, we don't need to worry
+		// about recovering from failure because the job is done.
+		if err := os.Remove(coordinatorCheckpointFile); err != nil {
+			if DEBUG {
+				log.Print("Failed to remove the checkpoint file at job termination time")
+			}
+		}
 	}
 	return c.AllDone
 }
@@ -503,38 +562,49 @@ func MakeCoordinator(files []string, nReduce int) *Coordinator {
 	if rpcEnvVar == "" {
 		rpcEnvVar = DEFAULT_COORDINATOR_RPC_PORT
 	}
+
 	servePort, err := strconv.Atoi(rpcEnvVar)
 	if err != nil {
 		log.Fatal("failed to parse environment var RPC_PORT, should be valid port example: RPC_PORT=1234")
 	}
 
 	useLATE := false
-	if useLATEEnv := os.Getenv("USE_LATE"); useLATEEnv != "" {
+	if useLATEEnv := os.Getenv("USE_LATE"); useLATEEnv == "true" {
 		log.Print("Using the LATE scheduler")
 		useLATE = true
 	}
 
+	if debugEnv := os.Getenv("DEBUG"); debugEnv == "true" {
+		DEBUG = true
+	}
+
+	if unixsockEnv := os.Getenv("UNIXSOCK"); unixsockEnv == "false" {
+		UNIXSOCK = false
+	}
+
 	c := Coordinator{
-		Workers:              make(map[string]WorkerData),
-		MapTasks:             make([]Task, len(files)),
-		ReduceTasks:          make([]Task, nReduce),
-		CompletedReduceCount: 0,
-		NumMap:               len(files),
-		NumReduce:            nReduce,
-		AllDone:              false,
-		ServePort:            servePort,
-		UseLATE:              useLATE,
+		Workers:             make(map[string]WorkerData),
+		MapTasks:            make([]Task, len(files)),
+		ReduceTasks:         make([]Task, nReduce),
+		CompletedReduceJobs: make(map[int]struct{}),
+		NumMap:              len(files),
+		NumReduce:           nReduce,
+		AllDone:             false,
+		ServePort:           servePort,
+		UseLATE:             useLATE,
 	}
 
 	// attempt to load the coordinator state from disk
 	if err := c.LoadCoordinatorCheckpoint(); err != nil {
-		log.Printf("Failed to load coordinator state: %s", err)
+		if DEBUG {
+			log.Printf("Failed to load coordinator state: %s", err)
+		}
 		for i, file := range files {
 			c.MapTasks[i] = Task{
 				Status:        Idle,
 				FileName:      file,
 				TaskID:        i,
-				ProgressScore: 0,
+				ProgressScore: 0.001,
 				ProgressRate:  0,
 			}
 		}
@@ -543,7 +613,7 @@ func MakeCoordinator(files []string, nReduce int) *Coordinator {
 			c.ReduceTasks[i] = Task{
 				Status:        Idle,
 				TaskID:        i,
-				ProgressScore: 0,
+				ProgressScore: 0.001,
 				ProgressRate:  0,
 			}
 		}
@@ -554,7 +624,9 @@ func MakeCoordinator(files []string, nReduce int) *Coordinator {
 		for {
 			time.Sleep(SNAPSHOT_FREQUENCY_SECONDS * time.Second)
 			if err := c.SaveCoordinatorCheckpoint(); err != nil {
-				log.Printf("Failed to save checkpoint: %s", err)
+				if DEBUG {
+					log.Printf("Failed to save checkpoint: %s", err)
+				}
 			}
 		}
 	}(&c)

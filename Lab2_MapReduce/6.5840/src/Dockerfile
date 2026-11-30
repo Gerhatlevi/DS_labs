@@ -19,4 +19,4 @@ RUN CGO_ENABLED=1 go build -race -buildmode=plugin ../mrapps/wc.go
 FROM alpine:latest
 
 WORKDIR /app
-COPY --from=builder /app/main/mrworker /app/main/mrcoordinator /app/main/wc.so /app/main/pg-* .
+COPY --from=builder /app/main/mrworker /app/main/mrcoordinator /app/main/wc.so /app/main/pg-* /app/main/coordinator-envrc /app/main/worker-envrc .
