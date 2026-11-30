@@ -8,14 +8,16 @@ import (
 	"math/big"
 )
 
+const SuccessorsSaved = 20  // idk how many should we save
+const FingerTableSize = 160 //number of bits in hash
+
 // Information needed to indentify and contact a Chord node
 type NodeRef struct {
-	// Concatenation of ip and port: "<IP>:<Port>"
-	Address string
-	ID      *big.Int
+	IpAddr string
+	IpPort int
+	ID     *big.Int
 }
 
-// The state of a Chord node
 type Node struct {
 	SelfRef     NodeRef
 	Successors  []NodeRef
@@ -34,7 +36,7 @@ type FindSuccessorReply struct {
 	Node  NodeRef
 }
 
-func call(address string, method string, request interface{}, reply interface{}) error
+func call(IpAddr string, IpPort int, method string, request interface{}, reply interface{}) error
 
 func (n *Node) findSuccessor(id *big.Int) (bool, NodeRef) {
 	if len(n.Successors) == 0 {
@@ -98,7 +100,8 @@ func (n *Node) find(id *big.Int, start NodeRef) (NodeRef, error) {
 		// Ask the current node to find the successor or
 		// suggest a better node to continue the search.
 		err := call(
-			current.Address,
+			current.IpAddr,
+			current.IpPort,
 			"FindSuccessor",
 			request,
 			&reply,
@@ -107,7 +110,7 @@ func (n *Node) find(id *big.Int, start NodeRef) (NodeRef, error) {
 		if err != nil {
 			return NodeRef{}, fmt.Errorf(
 				"lookup failed contacting %s: %w",
-				current.Address,
+				current.IpAddr,
 				err,
 			)
 		}
@@ -123,15 +126,15 @@ func (n *Node) find(id *big.Int, start NodeRef) (NodeRef, error) {
 		if nextNode.ID == nil {
 			return NodeRef{}, fmt.Errorf(
 				"node %s returned an invalid referral",
-				current.Address,
+				current.IpAddr,
 			)
 		}
 
 		// Prevent getting stuck contacting the same node.
-		if nextNode.Address == current.Address {
+		if nextNode.IpAddr == current.IpAddr {
 			return NodeRef{}, fmt.Errorf(
 				"lookup stalled at node %s",
-				current.Address,
+				current.IpAddr,
 			)
 		}
 
