@@ -200,9 +200,23 @@ func (c *Coordinator) RecomputeWork(args *RecomputeWorkArgs, reply *SuccessReply
 			foundJobsToRecompute = true
 		}
 	}
+	for i, task := range c.ReduceTasks {
+		if task.WorkerID == args.WorkerID {
+			c.ReduceTasks[i].Status = Idle
+			c.ReduceTasks[i].WorkerID = ""
+			foundJobsToRecompute = true
+		}
+	}
+	// also reset the reduce job because it failed
+	c.ReduceTasks[args.ReduceID].Status = Idle
+	c.ReduceTasks[args.ReduceID].WorkerID = ""
+
 	// if a worker requested this RPC, we should have found jobs to recompute here and assume that the
 	// workerID is no longer reachable, so clear this information from the database
 	reply.Success = foundJobsToRecompute
+	if DEBUG {
+		log.Printf("Recomputing work for worker id: %s", args.WorkerID)
+	}
 	delete(c.Workers, args.WorkerID)
 	return nil
 }
@@ -429,18 +443,6 @@ func (c *Coordinator) GetWork(args *WorkerArgs, reply *WorkerReply) error {
 	return nil
 }
 
-// moveStatus is a helper function to move the status through the state
-// machine and report errors for unexpected results
-func moveStatus(task *Task) error {
-	switch task.Status {
-	case InProgress:
-		task.Status = Completed
-	case Idle:
-		return errors.New("cannot complete a non started task")
-	}
-	return nil
-}
-
 // RPC that allows Workers to report when work is completed for a particular Map or Reduce
 // task that it has been assigned.
 func (c *Coordinator) CompleteWork(args *WorkerArgs, reply *WorkerReply) error {
@@ -460,20 +462,6 @@ func (c *Coordinator) CompleteWork(args *WorkerArgs, reply *WorkerReply) error {
 		return errors.New("task type not supported")
 	}
 
-	// we ignore any completion messages if we already recorded this task as complete
-	if task.Status == Completed {
-		return nil
-	}
-
-	if err := moveStatus(task); err != nil {
-		log.Print(err)
-		return err
-	}
-
-	// update the task with the worker id that completed the work.
-	// it should usually be the one that was initially assigned, but we sometimes kick
-	// off backup jobs or recompute
-	task.WorkerID = args.WorkerID
 	if args.TaskType == ReduceTask {
 		// write the final reduce output data to disk
 		out, err := os.Create(fmt.Sprintf("mr-out-%d", args.TaskID))
@@ -494,6 +482,13 @@ func (c *Coordinator) CompleteWork(args *WorkerArgs, reply *WorkerReply) error {
 		// completed twice by different workers so we don't want to double count those
 		c.CompletedReduceJobs[args.TaskID] = struct{}{}
 	}
+
+	task.Status = Completed
+
+	// update the task with the worker id that completed the work.
+	// it should usually be the one that was initially assigned, but we sometimes kick
+	// off backup jobs or recompute
+	task.WorkerID = args.WorkerID
 
 	// check if this was the last reduce task we were waiting on
 	if len(c.CompletedReduceJobs) == len(c.ReduceTasks) {
@@ -606,6 +601,7 @@ func MakeCoordinator(files []string, nReduce int) *Coordinator {
 				TaskID:        i,
 				ProgressScore: 0.001,
 				ProgressRate:  0,
+				WorkerID:      "",
 			}
 		}
 
@@ -615,6 +611,7 @@ func MakeCoordinator(files []string, nReduce int) *Coordinator {
 				TaskID:        i,
 				ProgressScore: 0.001,
 				ProgressRate:  0,
+				WorkerID:      "",
 			}
 		}
 	}

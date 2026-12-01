@@ -214,6 +214,7 @@ func (worker *WorkerState) handleReduce(reply WorkerReply, reducef func(string, 
 
 	// keep track of files we need to pull from other workers
 	mapSet := make(map[string]FileLocation)
+	completedMapIdSet := make(map[int]struct{})
 
 	// Read all intermediate files that are currently on disk mr-0-Y ... mr-(NMap-1)-Y
 	for i := 0; i < reply.NMap; i++ {
@@ -228,6 +229,7 @@ func (worker *WorkerState) handleReduce(reply WorkerReply, reducef func(string, 
 		}
 
 		intermediate[i] = updateKVPairs(file, intermediate[i])
+		completedMapIdSet[i] = struct{}{}
 
 		file.Close()
 	}
@@ -244,11 +246,16 @@ func (worker *WorkerState) handleReduce(reply WorkerReply, reducef func(string, 
 		}
 
 		gotIntermediateFiles := false
-		for i := 0; i < 5; i++ {
+		for i := 0; i < 3; i++ {
 			if err := call("WorkerState.GetIntermediateFiles", &intermediateArgs, &intermediateReply, loc.FormatAddress()); err == nil {
 				for mapId, fileBytes := range intermediateReply.BufferedData {
+					if _, ok := completedMapIdSet[mapId]; ok {
+						// if we already did the work for this mapID, skip
+						continue
+					}
 					// update the data from the other worker
 					intermediate[mapId] = updateKVPairs(bytes.NewReader(fileBytes), intermediate[mapId])
+					completedMapIdSet[mapId] = struct{}{}
 				}
 
 				// calculate the progress for this section and report it to the coordinator
@@ -269,6 +276,7 @@ func (worker *WorkerState) handleReduce(reply WorkerReply, reducef func(string, 
 			// hard abort the task
 			recomputeArgs := RecomputeWorkArgs{
 				WorkerID: workerId,
+				ReduceID: reply.TaskID,
 			}
 			recomputeReply := SuccessReply{}
 			if err := call("Coordinator.RecomputeWork", &recomputeArgs, &recomputeReply, worker.coordinatorAddress); err == nil {
@@ -463,7 +471,7 @@ func initializeWorkerState() *WorkerState {
 	}
 	reply := WorkerRegisterReply{}
 	connected := false
-	for i := 0; i < 5; i++ {
+	for i := 0; i < 3; i++ {
 		if err := call("Coordinator.RegisterWorker", &args, &reply, worker.coordinatorAddress); err == nil {
 			worker.registered = true
 			worker.uuid = reply.WorkerID

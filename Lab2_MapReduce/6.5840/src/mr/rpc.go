@@ -101,6 +101,7 @@ type IntermediateFileReply struct {
 // Used for telling the Coordinator which node it needs to recompute work for.
 type RecomputeWorkArgs struct {
 	WorkerID string
+	ReduceID int
 }
 
 // Helpful RPC for sending args that do not require any input
