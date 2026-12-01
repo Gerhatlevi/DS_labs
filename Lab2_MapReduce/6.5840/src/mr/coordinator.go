@@ -170,7 +170,7 @@ func (c *Coordinator) RegisterWorker(args *WorkerRegisterArgs, reply *WorkerRegi
 		WorkerID:            uuid,
 		MapTaskIDs:          make(map[int]struct{}),
 		ReduceTaskIDs:       make(map[int]struct{}),
-		AverageProgressRate: 0,
+		AverageProgressRate: 1,
 	}
 
 	// worker should use this uuid for reporting status information
@@ -349,7 +349,7 @@ func (c *Coordinator) GetWork(args *WorkerArgs, reply *WorkerReply) error {
 
 		if mapTask.Status == Idle ||
 			// backup jobs if it took longer than 10 seconds by default
-			(!c.UseLATE && mapTask.Status == InProgress && time.Since(mapTask.StartTime) > 10*time.Second) {
+			(mapTask.Status == InProgress && time.Since(mapTask.StartTime) > 10*time.Second) {
 			if mapTask.Status == InProgress {
 				if DEBUG {
 					log.Printf("Kicking off a backup job for MapTask: %d", mapTask.TaskID)
