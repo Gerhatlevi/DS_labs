@@ -43,23 +43,25 @@ func (n *Node) stabilize() {
 	var reply NodeReply
 
 	if successor.sameNode(n.SelfRef) {
-		return
-	}
-
-	err := call(
-		successor,
-		"Chord.GetPredecessor",
-		Empty{},
-		&reply,
-	)
-
-	if err != nil {
-		return
+		if n.Predecessor != nil {
+			reply.Node = *n.Predecessor
+		} else {
+			return
+		}
+	} else {
+		if err := call(
+			successor,
+			"Chord.GetPredecessor",
+			Empty{},
+			&reply,
+		); err != nil {
+			return
+		}
 	}
 
 	candidate := reply.Node
 
-	if candidate.ID != nil &&
+	if candidate.ID != nil && !candidate.sameNode(n.SelfRef) &&
 		between(candidate.ID, n.SelfRef.ID, successor.ID, false) {
 
 		n.Successors[0] = candidate
@@ -68,29 +70,37 @@ func (n *Node) stabilize() {
 
 	var ignored Empty
 
-	_ = call(
+	if err := call(
 		successor,
 		"Chord.Notify",
 		NotifyRequest{Node: n.SelfRef},
 		&ignored,
-	)
+	); err != nil {
+		log.Print(err)
+	}
 }
 
 // Updates predecessor if the candidate is more correct than current
-func (n *Node) Notify(candidate NodeRef) {
+func (n *Node) Notify(req NotifyRequest, reply *Empty) error {
 	n.mu.Lock()
 	defer n.mu.Unlock()
+
+	candidate := req.Node
 
 	if n.Predecessor == nil {
 		pred := candidate
 		n.Predecessor = &pred
-		return
+		log.Printf("Set predecessor to: %s", pred.Address())
+		return nil
 	}
 
 	if between(candidate.ID, n.Predecessor.ID, n.SelfRef.ID, false) {
 		pred := candidate
 		n.Predecessor = &pred
+		log.Printf("Set predecessor to: %s", pred.Address())
 	}
+
+	return nil
 }
 
 // Increments the fixing finger and finds that key's successor
@@ -108,7 +118,7 @@ func (n *Node) fixFingers() {
 
 	successor, err := n.find(targetID, n.SelfRef)
 	if err != nil {
-		log.Println("Could not fix finger:", err)
+		//log.Println("Could not fix finger:", err)
 		return
 	}
 
@@ -126,7 +136,11 @@ func (n *Node) checkPredecessor() {
 
 	predecessor := *n.Predecessor
 
-	var reply PingReply
+	reply := PingReply{Alive: false}
+
+	if predecessor.sameNode(n.SelfRef) {
+		return
+	}
 
 	err := call(
 		predecessor,
@@ -137,6 +151,7 @@ func (n *Node) checkPredecessor() {
 
 	if err != nil || !reply.Alive {
 		n.Predecessor = nil
+		log.Printf("Lost connection to predecessor: %s", predecessor.Address())
 	}
 }
 

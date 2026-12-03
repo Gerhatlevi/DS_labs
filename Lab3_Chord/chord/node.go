@@ -87,8 +87,7 @@ func (n *Node) join(bootstrap NodeRef, r int) error {
 		n.FingerTable[i] = reply.Node
 	}
 
-	fmt.Printf("Joined ring. Successor: %s:%d\n",
-		reply.Node.IpAddr, reply.Node.IpPort)
+	fmt.Printf("Joined ring. Successor: %s\n", reply.Node.Address())
 
 	return nil
 }
