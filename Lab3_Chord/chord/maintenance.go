@@ -3,6 +3,9 @@ package main
 import "log"
 
 type Empty struct{}
+type Success struct {
+	Success bool
+}
 
 type PingReply struct {
 	Alive bool
@@ -30,12 +33,12 @@ func (n *Node) GetPredecessor(req Empty, reply *NodeReply) error {
 }
 
 // Verifies immediate successor, if that has a better predecessor than that will be n's new immadiate successor
-func (n *Node) stabilize() {
+func (n *Node) stabilize() bool {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 
 	if len(n.Successors) == 0 {
-		return
+		return false
 	}
 
 	successor := n.Successors[0]
@@ -46,7 +49,7 @@ func (n *Node) stabilize() {
 		if n.Predecessor != nil {
 			reply.Node = *n.Predecessor
 		} else {
-			return
+			return false
 		}
 	} else {
 		if err := call(
@@ -55,7 +58,7 @@ func (n *Node) stabilize() {
 			Empty{},
 			&reply,
 		); err != nil {
-			return
+			return false
 		}
 	}
 
@@ -68,29 +71,33 @@ func (n *Node) stabilize() {
 		successor = candidate
 	}
 
-	var ignored Empty
+	var success Success
 
 	if err := call(
 		successor,
 		"Chord.Notify",
 		NotifyRequest{Node: n.SelfRef},
-		&ignored,
+		&success,
 	); err != nil {
 		log.Print(err)
 	}
+
+	return success.Success
 }
 
 // Updates predecessor if the candidate is more correct than current
-func (n *Node) Notify(req NotifyRequest, reply *Empty) error {
+func (n *Node) Notify(req NotifyRequest, reply *Success) error {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 
 	candidate := req.Node
+	reply.Success = false
 
 	if n.Predecessor == nil {
 		pred := candidate
 		n.Predecessor = &pred
 		log.Printf("Set predecessor to: %s", pred.Address())
+		reply.Success = true
 		return nil
 	}
 
@@ -98,13 +105,14 @@ func (n *Node) Notify(req NotifyRequest, reply *Empty) error {
 		pred := candidate
 		n.Predecessor = &pred
 		log.Printf("Set predecessor to: %s", pred.Address())
+		reply.Success = true
 	}
 
 	return nil
 }
 
 // Increments the fixing finger and finds that key's successor
-func (n *Node) fixFingers() {
+func (n *Node) fixFingers() bool {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 
@@ -119,19 +127,20 @@ func (n *Node) fixFingers() {
 	successor, err := n.find(targetID, n.SelfRef)
 	if err != nil {
 		//log.Println("Could not fix finger:", err)
-		return
+		return false
 	}
 
 	n.FingerTable[n.NextFinger] = successor
+	return false
 }
 
 // Pings predecessor whether its still alive or nah
-func (n *Node) checkPredecessor() {
+func (n *Node) checkPredecessor() bool {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 
 	if n.Predecessor == nil || n.Predecessor.sameNode(n.SelfRef) {
-		return
+		return false
 	}
 
 	predecessor := *n.Predecessor
@@ -139,7 +148,7 @@ func (n *Node) checkPredecessor() {
 	reply := PingReply{Alive: false}
 
 	if predecessor.sameNode(n.SelfRef) {
-		return
+		return false
 	}
 
 	err := call(
@@ -152,9 +161,12 @@ func (n *Node) checkPredecessor() {
 	if err != nil || !reply.Alive {
 		n.Predecessor = nil
 		log.Printf("Lost connection to predecessor: %s", predecessor.Address())
+		return true
 	}
+	return false
 }
 
+// Simple RPC to notify a calling node if this node n is available
 func (n *Node) Ping(req Empty, reply *PingReply) error {
 	reply.Alive = true
 	return nil

@@ -121,7 +121,7 @@ func (n *Node) PrintState() {
 	fmt.Println("\n========== MY NODE ==========")
 	n.SelfRef.printNodeInfo()
 
-	fmt.Println("\n========== STORED FILES ==========")
+	fmt.Println("========== STORED FILES ==========")
 
 	filenames := make([]string, 0, len(n.Files))
 	for filename := range n.Files {
@@ -138,7 +138,13 @@ func (n *Node) PrintState() {
 		}
 	}
 
-	fmt.Println("\n========== SUCCESSOR LIST ==========")
+	fmt.Println("========== PREDECESSOR ==========")
+
+	if n.Predecessor != nil {
+		n.Predecessor.printNodeInfo()
+	}
+
+	fmt.Println("========== SUCCESSOR LIST ==========")
 
 	for i, successor := range n.Successors {
 		if i > 0 && successor.sameNode(n.Successors[i-1]) {
@@ -149,7 +155,7 @@ func (n *Node) PrintState() {
 		successor.printNodeInfo()
 	}
 
-	fmt.Println("\n========== FINGER TABLE ==========")
+	fmt.Println("========== FINGER TABLE ==========")
 
 	for i := 1; i < len(n.FingerTable); i++ {
 		finger := n.FingerTable[i]
@@ -162,5 +168,5 @@ func (n *Node) PrintState() {
 		finger.printNodeInfo()
 	}
 
-	fmt.Println("\n==============================")
+	fmt.Println("==============================")
 }

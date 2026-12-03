@@ -46,11 +46,13 @@ func (n *Node) startServer() error {
 	return http.Serve(listener, nil)
 }
 
-func startStabilizationRoutine(duration int64, function func()) {
+func startStabilizationRoutine(duration int64, function func() bool, node *Node) {
 	go func(lastTimeStamp time.Time, duration int64) {
 		for {
 			if time.Since(lastTimeStamp).Milliseconds() > duration {
-				function()
+				if ok := function(); ok {
+					node.PrintState()
+				}
 				lastTimeStamp = time.Now()
 			}
 		}
@@ -128,9 +130,9 @@ func main() {
 	}
 
 	// kick off a goroutine to handle stabilization
-	startStabilizationRoutine(*stabilizeMs, node.stabilize)
-	startStabilizationRoutine(*fixFingersMs, node.fixFingers)
-	startStabilizationRoutine(*checkPredecessorMs, node.checkPredecessor)
+	startStabilizationRoutine(*stabilizeMs, node.stabilize, &node)
+	startStabilizationRoutine(*fixFingersMs, node.fixFingers, &node)
+	startStabilizationRoutine(*checkPredecessorMs, node.checkPredecessor, &node)
 
 	// start the server
 	if err := node.startServer(); err != nil {
