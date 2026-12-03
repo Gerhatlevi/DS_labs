@@ -26,6 +26,9 @@ type GetFileReply struct {
 
 // Stores file on given node
 func (n *Node) ReceiveFile(req StoreFileRequest, reply *StoreFileReply) error {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+
 	if n.Files == nil {
 		n.Files = make(map[string]string)
 	}
@@ -38,6 +41,9 @@ func (n *Node) ReceiveFile(req StoreFileRequest, reply *StoreFileReply) error {
 
 // hash file, locates it and stores it
 func (n *Node) StoreFile(path string) error {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+
 	contents, err := os.ReadFile(path)
 	if err != nil {
 		return fmt.Errorf("could not read file: %w", err)
@@ -60,8 +66,7 @@ func (n *Node) StoreFile(path string) error {
 	var reply StoreFileReply
 
 	err = call(
-		owner.IpAddr,
-		owner.IpPort,
+		owner,
 		"Chord.ReceiveFile",
 		request,
 		&reply,
@@ -82,6 +87,9 @@ func (n *Node) StoreFile(path string) error {
 }
 
 func (n *Node) GetFile(req GetFileRequest, reply *GetFileReply) error {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+
 	contents, exists := n.Files[req.Filename]
 
 	reply.Found = exists
@@ -92,6 +100,9 @@ func (n *Node) GetFile(req GetFileRequest, reply *GetFileReply) error {
 
 // hash filename, finds it and gets its content
 func (n *Node) Lookup(filename string) error {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+
 	key := hashString(filename)
 
 	owner, err := n.find(key, n.SelfRef)
@@ -102,8 +113,7 @@ func (n *Node) Lookup(filename string) error {
 	var reply GetFileReply
 
 	err = call(
-		owner.IpAddr,
-		owner.IpPort,
+		owner,
 		"Chord.GetFile",
 		GetFileRequest{Filename: filename},
 		&reply,
@@ -118,8 +128,7 @@ func (n *Node) Lookup(filename string) error {
 	}
 
 	fmt.Printf("Owner ID: %s\n", owner.ID.Text(16))
-	fmt.Printf("Owner IP: %s\n", owner.IpAddr)
-	fmt.Printf("Owner Port: %d\n", owner.IpPort)
+	fmt.Printf("Owner Address: %s\n", owner.Address())
 	fmt.Printf("File Contents:\n%s\n", reply.Contents)
 
 	return nil

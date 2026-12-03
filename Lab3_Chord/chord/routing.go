@@ -101,20 +101,27 @@ func (n *Node) find(id *big.Int, start NodeRef) (NodeRef, error) {
 			ID: id,
 		}
 
-		err := call(
-			current.IpAddr,
-			current.IpPort,
-			"Chord.FindSuccessor",
-			request,
-			&reply,
-		)
+		// if we are starting at this node, just look it up ourselves
+		if current.sameNode(n.SelfRef) {
+			found, next := n.findSuccessor(id)
 
-		if err != nil {
-			return NodeRef{}, fmt.Errorf(
-				"lookup failed contacting %s: %w",
-				current.IpAddr,
-				err,
+			reply.Found = found
+			reply.Node = next
+
+		} else {
+			err := call(
+				current,
+				"Chord.FindSuccessor",
+				request,
+				&reply,
 			)
+			if err != nil {
+				return NodeRef{}, fmt.Errorf(
+					"lookup failed contacting %s: %w",
+					current.IpAddr,
+					err,
+				)
+			}
 		}
 
 		if reply.Found {
@@ -147,6 +154,9 @@ func (n *Node) find(id *big.Int, start NodeRef) (NodeRef, error) {
 }
 
 func (n *Node) FindSuccessor(req FindSuccessorRequest, reply *FindSuccessorReply) error {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+
 	found, next := n.findSuccessor(req.ID)
 
 	reply.Found = found

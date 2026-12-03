@@ -1,7 +1,6 @@
 package main
 
 import (
-	"crypto/sha1"
 	"flag"
 	"fmt"
 	"log"
@@ -9,6 +8,8 @@ import (
 	"net"
 	"net/http"
 	"net/rpc"
+	"strconv"
+	"time"
 )
 
 const FingerTableSize = 160 //number of bits in hash,  Keysize in bits, from the paper's notation
@@ -16,10 +17,8 @@ var two = big.NewInt(2)
 var hashMod = new(big.Int).Exp(two, big.NewInt(FingerTableSize), nil)
 
 // Networking Stuff, partly from previous lab
-func call(IpAddr string, IpPort int, method string, request interface{}, reply interface{}) error {
-	address := net.JoinHostPort(IpAddr, fmt.Sprintf("%d", IpPort))
-
-	client, err := rpc.DialHTTP("tcp", address)
+func call(node NodeRef, method string, request interface{}, reply interface{}) error {
+	client, err := rpc.DialHTTP("tcp", node.Address())
 	if err != nil {
 		return err
 	}
@@ -28,7 +27,7 @@ func call(IpAddr string, IpPort int, method string, request interface{}, reply i
 	return client.Call(method, request, reply)
 }
 
-func (n *Node) server() error {
+func (n *Node) startServer() error {
 	if err := rpc.RegisterName("Chord", n); err != nil {
 		return err
 	}
@@ -47,15 +46,26 @@ func (n *Node) server() error {
 	return http.Serve(listener, nil)
 }
 
+func startStabilizationRoutine(duration int64, function func()) {
+	go func(lastTimeStamp time.Time, duration int64) {
+		for {
+			if time.Since(lastTimeStamp).Milliseconds() > duration {
+				function()
+				lastTimeStamp = time.Now()
+			}
+		}
+	}(time.Now(), duration)
+}
+
 func main() {
 	// handle the command line arguments for Chord
 	var ipAddr = flag.String("a", "", "The IP address that the Chord client will bind to, as well as advertise to other nodes. Represented as an ASCII string (e.g., 128.8.126.63). Must be specified.")
 	var ipPort = flag.Int("p", 0, "The port that the Chord client will bind to and listen on. Represented as a base-10 integer. Must be specified.")
 	var chordIp = flag.String("ja", "", "The IP address of the machine running a Chord node. The Chord client will join this node’s ring. Represented as an ASCII string (e.g., 128.8.126.63). Must be specified if --jp is specified.")
 	var chordPort = flag.Int("jp", 0, "The port that an existing Chord node is bound to and listening on. The Chord client will join this node’s ring. Represented as a base-10 integer. Must be specified if --ja is specified.")
-	var stabilizeMs = flag.Int("ts", 1, "The time in milliseconds between invocations of ‘stabilize’. Represented as a base-10 integer. Must be a value in the range of [1,60000].")
-	var fixFingersMs = flag.Int("tff", 1, "The time in milliseconds between invocations of ‘fix fingers’. Represented as a base-10 integer. Must be a value in the range of [1,60000].")
-	var checkPredecessorMs = flag.Int("tcp", 1, "The time in milliseconds between invocations of ‘check predecessor’. Represented as a base-10 integer. Must be a value in the range of [1,60000].")
+	var stabilizeMs = flag.Int64("ts", 1, "The time in milliseconds between invocations of ‘stabilize’. Represented as a base-10 integer. Must be a value in the range of [1,60000].")
+	var fixFingersMs = flag.Int64("tff", 1, "The time in milliseconds between invocations of ‘fix fingers’. Represented as a base-10 integer. Must be a value in the range of [1,60000].")
+	var checkPredecessorMs = flag.Int64("tcp", 1, "The time in milliseconds between invocations of ‘check predecessor’. Represented as a base-10 integer. Must be a value in the range of [1,60000].")
 	var numSuccessors = flag.Int("r", 1, "The number of successors maintained by the Chord client. Represented as a base-10 integer. Must be a value in the range of [1,32].")
 	var clientID = flag.String("i", "", "The identifier (ID) assigned to the Chord client which will override the ID computed by the SHA1 sum of the client’s IP address and port number. If not given, uses the hash of the concatenated ip and port '<ip>:<port>''.")
 	flag.Parse()
@@ -81,9 +91,49 @@ func main() {
 	if *numSuccessors < 1 || *numSuccessors > 32 {
 		log.Fatal("-r must be in range [1,32]")
 	}
+
+	// attempt to parse the user ID and default to the sha1 hash of the ip and port otherwise
+	cID := big.NewInt(0)
 	if *clientID == "" {
 		addrString := fmt.Sprintf("%s:%d", *ipAddr, *ipPort)
-		sha1sum := sha1.Sum([]byte(addrString))
-		*clientID = fmt.Sprintf("%x", sha1sum)
+		cID = hashString(addrString)
+	} else {
+		// attempt to parse the input as a big int and use as the ID override
+		if userProvidedID, err := strconv.Atoi(*clientID); err == nil {
+			cID = big.NewInt(int64(userProvidedID))
+		} else {
+			log.Fatal("Failed to parse provided ID override, should be an integer")
+		}
+	}
+
+	// setup the node
+	node := Node{
+		SelfRef: NodeRef{
+			IpAddr: *ipAddr,
+			IpPort: *ipPort,
+			ID:     cID,
+		},
+	}
+
+	// connect to the existing chord ring
+	if *chordIp != "" && *chordPort != 0 {
+		bootstrapNode := NodeRef{
+			IpAddr: *chordIp,
+			IpPort: *chordPort,
+		}
+		node.join(bootstrapNode, *numSuccessors)
+	} else {
+		// create a new chord ring
+		node.create(*numSuccessors)
+	}
+
+	// kick off a goroutine to handle stabilization
+	startStabilizationRoutine(*stabilizeMs, node.stabilize)
+	startStabilizationRoutine(*fixFingersMs, node.fixFingers)
+	startStabilizationRoutine(*checkPredecessorMs, node.checkPredecessor)
+
+	// start the server
+	if err := node.startServer(); err != nil {
+		log.Fatal("Failed to start server at provided port: %s", err)
 	}
 }

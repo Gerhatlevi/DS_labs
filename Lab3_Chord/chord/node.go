@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"math/big"
+	"net"
 	"sort"
 	"sync"
 )
@@ -14,8 +15,11 @@ type NodeRef struct {
 	ID     *big.Int
 }
 
+func (n *NodeRef) Address() string {
+	return net.JoinHostPort(n.IpAddr, fmt.Sprintf("%d", n.IpPort))
+}
+
 type Node struct {
-	//TODO mu
 	mu          sync.RWMutex
 	SelfRef     NodeRef
 	Successors  []NodeRef
@@ -27,6 +31,9 @@ type Node struct {
 
 // Creates empty ring with 1 node initialized to null or itself
 func (n *Node) create(r int) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+
 	n.Predecessor = nil
 	n.NextFinger = 0
 
@@ -43,6 +50,9 @@ func (n *Node) create(r int) {
 
 // New node joins looks for its successor and sets everything to it
 func (n *Node) join(bootstrap NodeRef, r int) error {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+
 	n.Predecessor = nil
 	n.NextFinger = 0
 
@@ -53,8 +63,7 @@ func (n *Node) join(bootstrap NodeRef, r int) error {
 	var reply FindSuccessorReply
 
 	err := call(
-		bootstrap.IpAddr,
-		bootstrap.IpPort,
+		bootstrap,
 		"Chord.FindSuccessor",
 		request,
 		&reply,
@@ -84,7 +93,7 @@ func (n *Node) join(bootstrap NodeRef, r int) error {
 	return nil
 }
 
-func printNodeInfo(node NodeRef) {
+func (node *NodeRef) printNodeInfo() {
 	id := "<nil>"
 	if node.ID != nil {
 		id = node.ID.Text(16)
@@ -94,7 +103,7 @@ func printNodeInfo(node NodeRef) {
 		id, node.IpAddr, node.IpPort)
 }
 
-func sameNode(a, b NodeRef) bool {
+func (a *NodeRef) sameNode(b NodeRef) bool {
 	if a.IpAddr != b.IpAddr || a.IpPort != b.IpPort {
 		return false
 	}
@@ -107,8 +116,11 @@ func sameNode(a, b NodeRef) bool {
 }
 
 func (n *Node) PrintState() {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+
 	fmt.Println("\n========== MY NODE ==========")
-	printNodeInfo(n.SelfRef)
+	n.SelfRef.printNodeInfo()
 
 	fmt.Println("\n========== STORED FILES ==========")
 
@@ -130,12 +142,12 @@ func (n *Node) PrintState() {
 	fmt.Println("\n========== SUCCESSOR LIST ==========")
 
 	for i, successor := range n.Successors {
-		if i > 0 && sameNode(successor, n.Successors[i-1]) {
+		if i > 0 && successor.sameNode(n.Successors[i-1]) {
 			continue
 		}
 
 		fmt.Printf("Successor %d: ", i+1)
-		printNodeInfo(successor)
+		successor.printNodeInfo()
 	}
 
 	fmt.Println("\n========== FINGER TABLE ==========")
@@ -143,12 +155,12 @@ func (n *Node) PrintState() {
 	for i := 1; i < len(n.FingerTable); i++ {
 		finger := n.FingerTable[i]
 
-		if i > 1 && sameNode(finger, n.FingerTable[i-1]) {
+		if i > 1 && finger.sameNode(n.FingerTable[i-1]) {
 			continue
 		}
 
 		fmt.Printf("Finger %d: ", i)
-		printNodeInfo(finger)
+		finger.printNodeInfo()
 	}
 
 	fmt.Println("\n==============================")

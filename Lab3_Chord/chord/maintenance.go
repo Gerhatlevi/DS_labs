@@ -17,6 +17,9 @@ type NodeReply struct {
 }
 
 func (n *Node) GetPredecessor(req Empty, reply *NodeReply) error {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+
 	if n.Predecessor == nil {
 		reply.Node = NodeRef{}
 	} else {
@@ -26,8 +29,11 @@ func (n *Node) GetPredecessor(req Empty, reply *NodeReply) error {
 	return nil
 }
 
-// Verifies immadiate successor, if that has a better predecessor than that will be n's new immadiate successor
+// Verifies immediate successor, if that has a better predecessor than that will be n's new immadiate successor
 func (n *Node) stabilize() {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+
 	if len(n.Successors) == 0 {
 		return
 	}
@@ -36,9 +42,12 @@ func (n *Node) stabilize() {
 
 	var reply NodeReply
 
+	if successor.sameNode(n.SelfRef) {
+		return
+	}
+
 	err := call(
-		successor.IpAddr,
-		successor.IpPort,
+		successor,
 		"Chord.GetPredecessor",
 		Empty{},
 		&reply,
@@ -60,8 +69,7 @@ func (n *Node) stabilize() {
 	var ignored Empty
 
 	_ = call(
-		successor.IpAddr,
-		successor.IpPort,
+		successor,
 		"Chord.Notify",
 		NotifyRequest{Node: n.SelfRef},
 		&ignored,
@@ -69,7 +77,10 @@ func (n *Node) stabilize() {
 }
 
 // Updates predecessor if the candidate is more correct than current
-func (n *Node) notify(candidate NodeRef) {
+func (n *Node) Notify(candidate NodeRef) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+
 	if n.Predecessor == nil {
 		pred := candidate
 		n.Predecessor = &pred
@@ -84,6 +95,9 @@ func (n *Node) notify(candidate NodeRef) {
 
 // Increments the fixing finger and finds that key's successor
 func (n *Node) fixFingers() {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+
 	n.NextFinger++
 
 	if n.NextFinger > FingerTableSize {
@@ -101,9 +115,12 @@ func (n *Node) fixFingers() {
 	n.FingerTable[n.NextFinger] = successor
 }
 
-// Pings predecessor wheter its still alive or nah
+// Pings predecessor whether its still alive or nah
 func (n *Node) checkPredecessor() {
-	if n.Predecessor == nil {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+
+	if n.Predecessor == nil || n.Predecessor.sameNode(n.SelfRef) {
 		return
 	}
 
@@ -112,8 +129,7 @@ func (n *Node) checkPredecessor() {
 	var reply PingReply
 
 	err := call(
-		predecessor.IpAddr,
-		predecessor.IpPort,
+		predecessor,
 		"Chord.Ping",
 		Empty{},
 		&reply,
