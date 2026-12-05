@@ -1,6 +1,8 @@
 package main
 
-import "log"
+import (
+	"log"
+)
 
 type Empty struct{}
 type Success struct {
@@ -19,6 +21,57 @@ type NodeReply struct {
 	Node NodeRef
 }
 
+type SuccessorListReply struct {
+	Successors []NodeRef
+}
+
+func (n *Node) GetSuccessorList(req Empty, reply *SuccessorListReply) error {
+	n.mu.RLock()
+	defer n.mu.RUnlock()
+
+	reply.Successors = append(
+		[]NodeRef(nil),
+		n.Successors...,
+	)
+
+	return nil
+}
+
+func appendUniqueNode(nodes []NodeRef, candidate NodeRef) []NodeRef {
+	if candidate.ID == nil {
+		return nodes
+	}
+
+	for _, existing := range nodes {
+		if existing.sameNode(candidate) {
+			return nodes
+		}
+	}
+
+	return append(nodes, candidate)
+}
+
+func (n *Node) checkGiven(candidate NodeRef) bool {
+	if candidate.ID == nil {
+		return false
+	}
+
+	if candidate.sameNode(n.SelfRef) {
+		return true
+	}
+
+	var reply PingReply
+
+	err := call(
+		candidate,
+		"Chord.Ping",
+		Empty{},
+		&reply,
+	)
+
+	return err == nil && reply.Alive
+}
+
 func (n *Node) GetPredecessor(req Empty, reply *NodeReply) error {
 	n.mu.Lock()
 	defer n.mu.Unlock()
@@ -34,65 +87,188 @@ func (n *Node) GetPredecessor(req Empty, reply *NodeReply) error {
 
 // Verifies immediate successor, if that has a better predecessor than that will be n's new immadiate successor
 func (n *Node) stabilize() bool {
-	n.mu.Lock()
+	n.mu.RLock()
 
-	if len(n.Successors) == 0 {
-		n.mu.Unlock()
+	// https://go.dev/blog/slices
+	oldSuccessors := append(
+		[]NodeRef(nil),
+		n.Successors...,
+	)
+
+	var predecessor *NodeRef
+	if n.Predecessor != nil {
+		pred := *n.Predecessor
+		predecessor = &pred
+	}
+
+	r := len(n.Successors)
+	self := n.SelfRef
+
+	n.mu.RUnlock()
+
+	if r == 0 {
 		return false
 	}
 
-	successor := n.Successors[0]
+	// 1. Find the first reachable successor.
+	var successor NodeRef
+	found := false
 
-	var reply NodeReply
+	for _, candidate := range oldSuccessors {
+		if candidate.ID == nil || candidate.sameNode(self) {
+			continue
+		}
 
-	if successor.sameNode(n.SelfRef) {
-		if n.Predecessor != nil {
-			reply.Node = *n.Predecessor
-		} else {
-			n.mu.Unlock()
-			return false
+		if n.checkGiven(candidate) {
+			successor = candidate
+			found = true
+			break
+		}
+	}
+
+	if !found {
+		successor = self
+	}
+
+	// 2. Check whether our successor has a closer predecessor that should be our successor
+	if successor.sameNode(self) {
+		if predecessor != nil &&
+			!predecessor.sameNode(self) &&
+			between(
+				predecessor.ID,
+				self.ID,
+				self.ID,
+				false,
+			) &&
+			n.checkGiven(*predecessor) {
+
+			successor = *predecessor
 		}
 	} else {
-		n.mu.Unlock()
-		if err := call(
+		var reply NodeReply
+
+		err := call(
 			successor,
 			"Chord.GetPredecessor",
 			Empty{},
 			&reply,
-		); err != nil {
-			return false
+		)
+
+		if err == nil {
+			candidate := reply.Node
+
+			if candidate.ID != nil &&
+				!candidate.sameNode(self) &&
+				between(
+					candidate.ID,
+					self.ID,
+					successor.ID,
+					false,
+				) &&
+				n.checkGiven(candidate) {
+
+				successor = candidate
+			}
 		}
-		n.mu.Lock()
 	}
 
-	candidate := reply.Node
+	// 3. Get the successor's successor list.
+	var remoteSuccessors []NodeRef
 
-	if candidate.ID != nil && !candidate.sameNode(n.SelfRef) &&
-		between(candidate.ID, n.SelfRef.ID, successor.ID, false) {
+	if successor.sameNode(self) {
+		remoteSuccessors = oldSuccessors
+	} else {
+		var reply SuccessorListReply
 
-		n.Successors[0] = candidate
-		successor = candidate
+		err := call(
+			successor,
+			"Chord.GetSuccessorList",
+			Empty{},
+			&reply,
+		)
+
+		if err == nil {
+			remoteSuccessors = reply.Successors
+		}
 	}
 
-	// we must unlock here so there is no deadlock between nodes trying to contact each other
+	// 4. Construct our new successor list.
+	newSuccessors := make([]NodeRef, 0, r)
+
+	newSuccessors = appendUniqueNode(
+		newSuccessors,
+		successor,
+	)
+
+	for _, candidate := range remoteSuccessors {
+		newSuccessors = appendUniqueNode(
+			newSuccessors,
+			candidate,
+		)
+
+		if len(newSuccessors) >= r {
+			break
+		}
+	}
+
+	for _, candidate := range oldSuccessors {
+		if len(newSuccessors) >= r {
+			break
+		}
+
+		if candidate.sameNode(self) {
+			continue
+		}
+
+		if n.checkGiven(candidate) {
+			newSuccessors = appendUniqueNode(
+				newSuccessors,
+				candidate,
+			)
+		}
+	}
+
+	if len(newSuccessors) == 0 {
+		newSuccessors = append(newSuccessors, self)
+	}
+
+	for len(newSuccessors) < r {
+		last := newSuccessors[len(newSuccessors)-1]
+		newSuccessors = append(newSuccessors, last)
+	}
+
+	// 5. Update our local successor list.
+	n.mu.Lock()
+	n.Successors = newSuccessors
 	n.mu.Unlock()
 
-	if successor.sameNode(n.SelfRef) {
+	// 6. Notify our new immediate successor.
+	if successor.sameNode(self) {
+		n.repairReplicas()
 		return true
 	}
 
-	var success Success
+	var reply Success
 
-	if err := call(
+	err := call(
 		successor,
 		"Chord.Notify",
-		NotifyRequest{Node: n.SelfRef},
-		&success,
-	); err != nil {
-		log.Print(err)
+		NotifyRequest{Node: self},
+		&reply,
+	)
+
+	n.repairReplicas()
+
+	if err != nil {
+		log.Printf(
+			"Could not notify successor %s: %v",
+			successor.Address(),
+			err,
+		)
+		return false
 	}
 
-	return success.Success
+	return true
 }
 
 // Updates predecessor if the candidate is more correct than current
@@ -185,4 +361,88 @@ func (n *Node) checkPredecessor() bool {
 func (n *Node) Ping(req Empty, reply *PingReply) error {
 	reply.Alive = true
 	return nil
+}
+
+func (n *Node) repairReplicas() bool {
+	n.mu.RLock()
+
+	successors := append([]NodeRef(nil), n.Successors...)
+
+	files := make([]StoreFileRequest, 0, len(n.Files))
+	for filename, contents := range n.Files {
+		files = append(files, StoreFileRequest{
+			Filename: filename,
+			Contents: append([]byte(nil), contents...),
+		})
+	}
+
+	var predecessor *NodeRef
+	if n.Predecessor != nil {
+		pred := *n.Predecessor
+		predecessor = &pred
+	}
+
+	self := n.SelfRef
+	n.mu.RUnlock()
+
+	ownedFiles := files
+	if predecessor != nil {
+		ownedFiles = make([]StoreFileRequest, 0, len(files))
+
+		for _, file := range files {
+			fileID := hashString(file.Filename)
+
+			if between(fileID, predecessor.ID, self.ID, true) {
+				ownedFiles = append(ownedFiles, file)
+			}
+		}
+	}
+
+	replicaCount := (len(successors) + 1) / 2
+	if replicaCount < 2 {
+		replicaCount = 2
+	}
+
+	allSuccessful := true
+
+	for _, file := range ownedFiles {
+		copies := 1 // The local copy.
+
+		for _, successor := range successors {
+			if copies >= replicaCount {
+				break
+			}
+
+			if successor.sameNode(self) {
+				continue
+			}
+
+			var reply StoreFileReply
+
+			err := call(
+				successor,
+				"Chord.ReceiveFile",
+				file,
+				&reply,
+			)
+
+			if err != nil {
+				allSuccessful = false
+				continue
+			}
+
+			if !reply.Success {
+				allSuccessful = false
+				continue
+			}
+
+			copies++
+		}
+
+		if copies < replicaCount {
+			allSuccessful = false
+		}
+	}
+
+	return allSuccessful
 }

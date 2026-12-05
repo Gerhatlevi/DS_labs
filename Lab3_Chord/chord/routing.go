@@ -32,11 +32,24 @@ func jump(id *big.Int, fingerEntry int) *big.Int {
 
 // inclusive vs exclusive for lookups
 func between(value, start, end *big.Int, inclusive bool) bool {
-	if end.Cmp(start) > 0 {
-		return (start.Cmp(value) < 0 && value.Cmp(end) < 0) || (inclusive && value.Cmp(end) == 0)
-	} else {
-		return start.Cmp(value) < 0 || value.Cmp(end) < 0 || (inclusive && value.Cmp(end) == 0)
+	comparison := start.Cmp(end)
+
+	if comparison == 0 {
+		if inclusive {
+			return true
+		}
+		return value.Cmp(start) != 0
 	}
+
+	if comparison < 0 {
+		return start.Cmp(value) < 0 &&
+			(value.Cmp(end) < 0 ||
+				(inclusive && value.Cmp(end) == 0))
+	}
+
+	return start.Cmp(value) < 0 ||
+		value.Cmp(end) < 0 ||
+		(inclusive && value.Cmp(end) == 0)
 }
 
 // Finds the Node which is the closest to id but still below it

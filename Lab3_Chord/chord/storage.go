@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 )
@@ -95,6 +96,116 @@ func (n *Node) StoreFile(path string) error {
 	return nil
 }
 
+// Stores a file on one node, either locally or through RPC.
+func (n *Node) storeFileOnNode(
+	target NodeRef,
+	request StoreFileRequest,
+) error {
+	if target.sameNode(n.SelfRef) {
+		n.mu.Lock()
+		defer n.mu.Unlock()
+
+		n.receiveFile(request)
+		return nil
+	}
+
+	var reply StoreFileReply
+	if err := call(
+		target,
+		"Chord.ReceiveFile",
+		request,
+		&reply,
+	); err != nil {
+		return err
+	}
+
+	if !reply.Success {
+		return fmt.Errorf("node %s rejected the file", target.Address())
+	}
+
+	return nil
+}
+
+// Hashes the filename, finds its owner, and stores replicas.
+func (n *Node) StoreFileRobust(path string) error {
+	contents, err := os.ReadFile(path)
+	if err != nil {
+		return fmt.Errorf("could not read file: %w", err)
+	}
+
+	filename := filepath.Base(path)
+	key := hashString(filename)
+
+	owner, err := n.find(key, n.SelfRef)
+	if err != nil {
+		return fmt.Errorf("could not find file owner: %w", err)
+	}
+
+	// Get the successor list from the owner.
+	var successors []NodeRef
+
+	if owner.sameNode(n.SelfRef) {
+		n.mu.RLock()
+		successors = append([]NodeRef(nil), n.Successors...)
+		n.mu.RUnlock()
+	} else {
+		var reply SuccessorListReply
+
+		if err := call(
+			owner,
+			"Chord.GetSuccessorList",
+			Empty{},
+			&reply,
+		); err != nil {
+			return fmt.Errorf("could not get owner's successor list: %w", err)
+		}
+
+		successors = reply.Successors
+	}
+
+	desiredCopies := (len(successors) + 1) / 2
+	if desiredCopies < 2 {
+		desiredCopies = 2
+	}
+
+	request := StoreFileRequest{
+		Filename: filename,
+		Contents: contents,
+	}
+
+	if err := n.storeFileOnNode(owner, request); err != nil {
+		return fmt.Errorf("could not store file on owner: %w", err)
+	}
+
+	storedNodes := []NodeRef{owner}
+
+	for _, successor := range successors {
+		if len(storedNodes) >= desiredCopies {
+			break
+		}
+
+		alreadyStored := false
+		for _, stored := range storedNodes {
+			if stored.sameNode(successor) {
+				alreadyStored = true
+				break
+			}
+		}
+
+		if alreadyStored {
+			continue
+		}
+
+		if err := n.storeFileOnNode(successor, request); err != nil {
+			continue
+		}
+
+		storedNodes = append(storedNodes, successor)
+	}
+
+	return nil
+}
+
 func (n *Node) getFile(filename string) ([]byte, bool) {
 	contents, exists := n.Files[filename]
 	return contents, exists
@@ -118,40 +229,81 @@ func (n *Node) Lookup(filename string) error {
 
 	owner, err := n.find(key, n.SelfRef)
 	if err != nil {
-		return err
+		return fmt.Errorf("could not find file owner: %w", err)
 	}
 
-	var reply GetFileReply
+	var successors []NodeRef
 
-	n.mu.Lock()
-	// don't want to call RPC if on same node due to locks
 	if owner.sameNode(n.SelfRef) {
-		contents, exists := n.getFile(filename)
-
-		reply.Found = exists
-		reply.Contents = contents
-		n.mu.Unlock()
+		n.mu.RLock()
+		successors = append([]NodeRef(nil), n.Successors...)
+		n.mu.RUnlock()
 	} else {
-		n.mu.Unlock()
-		err = call(
+		var listReply SuccessorListReply
+
+		if err := call(
 			owner,
-			"Chord.GetFile",
-			GetFileRequest{Filename: filename},
-			&reply,
-		)
+			"Chord.GetSuccessorList",
+			Empty{},
+			&listReply,
+		); err != nil {
+			return fmt.Errorf("could not get successor list: %w", err)
+		}
+
+		successors = listReply.Successors
 	}
 
-	if err != nil {
-		return fmt.Errorf("could not retrieve file: %w", err)
+	targets := []NodeRef{owner}
+
+	for _, successor := range successors {
+		duplicate := false
+
+		for _, target := range targets {
+			if target.sameNode(successor) {
+				duplicate = true
+				break
+			}
+		}
+
+		if !duplicate {
+			targets = append(targets, successor)
+		}
 	}
 
-	if !reply.Found {
-		return fmt.Errorf("file %q was not found", filename)
+	for _, target := range targets {
+		var reply GetFileReply
+
+		if target.sameNode(n.SelfRef) {
+			n.mu.RLock()
+			contents, exists := n.getFile(filename)
+			reply.Found = exists
+			reply.Contents = contents
+			n.mu.RUnlock()
+		} else {
+			err := call(
+				target,
+				"Chord.GetFile",
+				GetFileRequest{Filename: filename},
+				&reply,
+			)
+
+			if err != nil {
+				log.Printf(
+					"Could not contact %s: %v",
+					target.Address(),
+					err,
+				)
+				continue
+			}
+		}
+
+		if reply.Found {
+			return nil
+		}
 	}
 
-	fmt.Printf("Owner ID: %s\n", owner.ID.Text(16))
-	fmt.Printf("Owner Address: %s\n", owner.Address())
-	fmt.Printf("File Contents:\n%s\n", reply.Contents)
-
-	return nil
+	return fmt.Errorf(
+		"file %q was not found on owner or its successors",
+		filename,
+	)
 }

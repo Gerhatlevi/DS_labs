@@ -82,7 +82,10 @@ func (node *Node) handleCommands() {
 			}
 		case "StoreFile":
 			fileName := commandParts[1]
-			if err := node.StoreFile(fileName); err != nil {
+			//if err := node.StoreFile(fileName); err != nil {
+			//	log.Print(err)
+			//}
+			if err := node.StoreFileRobust(fileName); err != nil {
 				log.Print(err)
 			}
 		case "PrintState":
