@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"flag"
 	"fmt"
 	"log"
@@ -8,7 +9,9 @@ import (
 	"net"
 	"net/http"
 	"net/rpc"
+	"os"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -51,12 +54,45 @@ func startStabilizationRoutine(duration int64, function func() bool, node *Node)
 		for {
 			if time.Since(lastTimeStamp).Milliseconds() > duration {
 				if ok := function(); ok {
-					node.PrintState()
+					//node.PrintState()
 				}
 				lastTimeStamp = time.Now()
 			}
 		}
 	}(time.Now(), duration)
+}
+
+func (node *Node) handleCommands() {
+	for {
+		fmt.Print("> ")
+		reader := bufio.NewReader(os.Stdin)
+		userInput, _ := reader.ReadString('\n')
+
+		userInput = strings.TrimSuffix(userInput, "\n")
+		commandParts := strings.Split(userInput, " ")
+
+		command := commandParts[0]
+
+		// handle the supported commands for this particular Chord node
+		switch command {
+		case "Lookup":
+			fileName := commandParts[1]
+			if err := node.Lookup(fileName); err != nil {
+				log.Print(err)
+			}
+		case "StoreFile":
+			fileName := commandParts[1]
+			if err := node.StoreFile(fileName); err != nil {
+				log.Print(err)
+			}
+		case "PrintState":
+			node.PrintState()
+		case "EOF":
+			os.Exit(0)
+		default:
+			log.Print("Command not recognized")
+		}
+	}
 }
 
 func main() {
@@ -65,9 +101,9 @@ func main() {
 	var ipPort = flag.Int("p", 0, "The port that the Chord client will bind to and listen on. Represented as a base-10 integer. Must be specified.")
 	var chordIp = flag.String("ja", "", "The IP address of the machine running a Chord node. The Chord client will join this node’s ring. Represented as an ASCII string (e.g., 128.8.126.63). Must be specified if --jp is specified.")
 	var chordPort = flag.Int("jp", 0, "The port that an existing Chord node is bound to and listening on. The Chord client will join this node’s ring. Represented as a base-10 integer. Must be specified if --ja is specified.")
-	var stabilizeMs = flag.Int64("ts", 1, "The time in milliseconds between invocations of ‘stabilize’. Represented as a base-10 integer. Must be a value in the range of [1,60000].")
-	var fixFingersMs = flag.Int64("tff", 1, "The time in milliseconds between invocations of ‘fix fingers’. Represented as a base-10 integer. Must be a value in the range of [1,60000].")
-	var checkPredecessorMs = flag.Int64("tcp", 1, "The time in milliseconds between invocations of ‘check predecessor’. Represented as a base-10 integer. Must be a value in the range of [1,60000].")
+	var stabilizeMs = flag.Int64("ts", 100, "The time in milliseconds between invocations of ‘stabilize’. Represented as a base-10 integer. Must be a value in the range of [1,60000].")
+	var fixFingersMs = flag.Int64("tff", 10, "The time in milliseconds between invocations of ‘fix fingers’. Represented as a base-10 integer. Must be a value in the range of [1,60000].")
+	var checkPredecessorMs = flag.Int64("tcp", 100, "The time in milliseconds between invocations of ‘check predecessor’. Represented as a base-10 integer. Must be a value in the range of [1,60000].")
 	var numSuccessors = flag.Int("r", 1, "The number of successors maintained by the Chord client. Represented as a base-10 integer. Must be a value in the range of [1,32].")
 	var clientID = flag.String("i", "", "The identifier (ID) assigned to the Chord client which will override the ID computed by the SHA1 sum of the client’s IP address and port number. If not given, uses the hash of the concatenated ip and port '<ip>:<port>''.")
 	flag.Parse()
@@ -123,7 +159,9 @@ func main() {
 			IpAddr: *chordIp,
 			IpPort: *chordPort,
 		}
-		node.join(bootstrapNode, *numSuccessors)
+		if err := node.join(bootstrapNode, *numSuccessors); err != nil {
+			log.Fatal(err)
+		}
 	} else {
 		// create a new chord ring
 		node.create(*numSuccessors)
@@ -134,8 +172,13 @@ func main() {
 	startStabilizationRoutine(*fixFingersMs, node.fixFingers, &node)
 	startStabilizationRoutine(*checkPredecessorMs, node.checkPredecessor, &node)
 
-	// start the server
-	if err := node.startServer(); err != nil {
-		log.Fatal("Failed to start server at provided port: %s", err)
-	}
+	// start the server in a different go routine
+	go func() {
+		if err := node.startServer(); err != nil {
+			log.Fatal("Failed to start server at provided port: %s", err)
+		}
+	}()
+
+	// read commands from the user for this node
+	node.handleCommands()
 }

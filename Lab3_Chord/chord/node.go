@@ -26,7 +26,7 @@ type Node struct {
 	Predecessor *NodeRef
 	FingerTable []NodeRef
 	NextFinger  int
-	Files       map[string]string
+	Files       map[string][]byte
 }
 
 // Creates empty ring with 1 node initialized to null or itself
@@ -56,38 +56,25 @@ func (n *Node) join(bootstrap NodeRef, r int) error {
 	n.Predecessor = nil
 	n.NextFinger = 0
 
-	request := FindSuccessorRequest{
-		ID: n.SelfRef.ID,
-	}
-
-	var reply FindSuccessorReply
-
-	err := call(
-		bootstrap,
-		"Chord.FindSuccessor",
-		request,
-		&reply,
-	)
+	// set the successor of this node to the bootstrap node
+	// and let the find() function do its iterative job
+	succNode, err := n.find(n.SelfRef.ID, bootstrap)
 
 	if err != nil {
 		return fmt.Errorf("could not join ring: %w", err)
 	}
 
-	if !reply.Found {
-		return fmt.Errorf("bootstrap node could not find our successor")
-	}
-
 	n.Successors = make([]NodeRef, r)
 	for i := 0; i < r; i++ {
-		n.Successors[i] = reply.Node
+		n.Successors[i] = succNode
 	}
 
 	n.FingerTable = make([]NodeRef, FingerTableSize+1)
 	for i := 1; i <= FingerTableSize; i++ {
-		n.FingerTable[i] = reply.Node
+		n.FingerTable[i] = succNode
 	}
 
-	fmt.Printf("Joined ring. Successor: %s\n", reply.Node.Address())
+	//fmt.Printf("Joined ring. Successor: %s\n", reply.Node.Address())
 
 	return nil
 }

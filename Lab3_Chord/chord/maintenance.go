@@ -35,9 +35,9 @@ func (n *Node) GetPredecessor(req Empty, reply *NodeReply) error {
 // Verifies immediate successor, if that has a better predecessor than that will be n's new immadiate successor
 func (n *Node) stabilize() bool {
 	n.mu.Lock()
-	defer n.mu.Unlock()
 
 	if len(n.Successors) == 0 {
+		n.mu.Unlock()
 		return false
 	}
 
@@ -49,9 +49,11 @@ func (n *Node) stabilize() bool {
 		if n.Predecessor != nil {
 			reply.Node = *n.Predecessor
 		} else {
+			n.mu.Unlock()
 			return false
 		}
 	} else {
+		n.mu.Unlock()
 		if err := call(
 			successor,
 			"Chord.GetPredecessor",
@@ -60,6 +62,7 @@ func (n *Node) stabilize() bool {
 		); err != nil {
 			return false
 		}
+		n.mu.Lock()
 	}
 
 	candidate := reply.Node
@@ -69,6 +72,13 @@ func (n *Node) stabilize() bool {
 
 		n.Successors[0] = candidate
 		successor = candidate
+	}
+
+	// we must unlock here so there is no deadlock between nodes trying to contact each other
+	n.mu.Unlock()
+
+	if successor.sameNode(n.SelfRef) {
+		return true
 	}
 
 	var success Success
@@ -96,7 +106,10 @@ func (n *Node) Notify(req NotifyRequest, reply *Success) error {
 	if n.Predecessor == nil {
 		pred := candidate
 		n.Predecessor = &pred
-		log.Printf("Set predecessor to: %s", pred.Address())
+		//log.Printf("Set predecessor to: %s", pred.Address())
+		reply.Success = true
+		return nil
+	} else if n.Predecessor.sameNode(candidate) {
 		reply.Success = true
 		return nil
 	}
@@ -104,7 +117,7 @@ func (n *Node) Notify(req NotifyRequest, reply *Success) error {
 	if between(candidate.ID, n.Predecessor.ID, n.SelfRef.ID, false) {
 		pred := candidate
 		n.Predecessor = &pred
-		log.Printf("Set predecessor to: %s", pred.Address())
+		//log.Printf("Set predecessor to: %s", pred.Address())
 		reply.Success = true
 	}
 
@@ -114,42 +127,42 @@ func (n *Node) Notify(req NotifyRequest, reply *Success) error {
 // Increments the fixing finger and finds that key's successor
 func (n *Node) fixFingers() bool {
 	n.mu.Lock()
-	defer n.mu.Unlock()
 
 	n.NextFinger++
 
 	if n.NextFinger > FingerTableSize {
+		// using 1-indexing here like in the paper
 		n.NextFinger = 1
 	}
 
 	targetID := jump(n.SelfRef.ID, n.NextFinger)
 
+	n.mu.Unlock()
 	successor, err := n.find(targetID, n.SelfRef)
 	if err != nil {
 		//log.Println("Could not fix finger:", err)
 		return false
 	}
 
+	n.mu.Lock()
 	n.FingerTable[n.NextFinger] = successor
+	n.mu.Unlock()
 	return false
 }
 
 // Pings predecessor whether its still alive or nah
 func (n *Node) checkPredecessor() bool {
 	n.mu.Lock()
-	defer n.mu.Unlock()
 
 	if n.Predecessor == nil || n.Predecessor.sameNode(n.SelfRef) {
+		n.mu.Unlock()
 		return false
 	}
 
 	predecessor := *n.Predecessor
+	n.mu.Unlock()
 
 	reply := PingReply{Alive: false}
-
-	if predecessor.sameNode(n.SelfRef) {
-		return false
-	}
 
 	err := call(
 		predecessor,
@@ -159,8 +172,10 @@ func (n *Node) checkPredecessor() bool {
 	)
 
 	if err != nil || !reply.Alive {
+		n.mu.Lock()
 		n.Predecessor = nil
-		log.Printf("Lost connection to predecessor: %s", predecessor.Address())
+		n.mu.Unlock()
+		//log.Printf("Lost connection to predecessor: %s", predecessor.Address())
 		return true
 	}
 	return false
