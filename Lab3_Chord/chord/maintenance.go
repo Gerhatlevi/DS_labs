@@ -5,6 +5,7 @@ import (
 )
 
 type Empty struct{}
+
 type Success struct {
 	Success bool
 }
@@ -89,7 +90,6 @@ func (n *Node) GetPredecessor(req Empty, reply *NodeReply) error {
 func (n *Node) stabilize() bool {
 	n.mu.RLock()
 
-	// https://go.dev/blog/slices
 	oldSuccessors := append(
 		[]NodeRef(nil),
 		n.Successors...,
@@ -211,6 +211,7 @@ func (n *Node) stabilize() bool {
 		}
 	}
 
+	//fallback
 	for _, candidate := range oldSuccessors {
 		if len(newSuccessors) >= r {
 			break
@@ -282,7 +283,6 @@ func (n *Node) Notify(req NotifyRequest, reply *Success) error {
 	if n.Predecessor == nil {
 		pred := candidate
 		n.Predecessor = &pred
-		//log.Printf("Set predecessor to: %s", pred.Address())
 		reply.Success = true
 		return nil
 	} else if n.Predecessor.sameNode(candidate) {
@@ -293,7 +293,6 @@ func (n *Node) Notify(req NotifyRequest, reply *Success) error {
 	if between(candidate.ID, n.Predecessor.ID, n.SelfRef.ID, false) {
 		pred := candidate
 		n.Predecessor = &pred
-		//log.Printf("Set predecessor to: %s", pred.Address())
 		reply.Success = true
 	}
 
@@ -368,10 +367,17 @@ func (n *Node) repairReplicas() bool {
 
 	successors := append([]NodeRef(nil), n.Successors...)
 
-	files := make([]StoreFileRequest, 0, len(n.Files))
-	for filename, contents := range n.Files {
+	files := make([]StoreFileRequest, 0, len(n.FilesContent))
+
+	for filename, contents := range n.FilesContent {
+		fileID, exists := n.FilesNameHash[filename]
+		if !exists || fileID == nil {
+			continue
+		}
+
 		files = append(files, StoreFileRequest{
 			Filename: filename,
+			Hash:     fileID,
 			Contents: append([]byte(nil), contents...),
 		})
 	}
@@ -383,14 +389,17 @@ func (n *Node) repairReplicas() bool {
 	}
 
 	self := n.SelfRef
+
 	n.mu.RUnlock()
 
+	// Keep only files for which this node is the owner.
 	ownedFiles := files
+
 	if predecessor != nil {
 		ownedFiles = make([]StoreFileRequest, 0, len(files))
 
 		for _, file := range files {
-			fileID := hashString(file.Filename)
+			fileID := file.Hash
 
 			if between(fileID, predecessor.ID, self.ID, true) {
 				ownedFiles = append(ownedFiles, file)
@@ -398,22 +407,19 @@ func (n *Node) repairReplicas() bool {
 		}
 	}
 
-	replicaCount := (len(successors) + 1) / 2
-	if replicaCount < 2 {
-		replicaCount = 2
-	}
+	desiredReplicaCount := replicaCount
 
 	allSuccessful := true
 
 	for _, file := range ownedFiles {
-		copies := 1 // The local copy.
+		copies := 1
 
 		for _, successor := range successors {
-			if copies >= replicaCount {
+			if copies >= desiredReplicaCount {
 				break
 			}
 
-			if successor.sameNode(self) {
+			if successor.ID == nil || successor.sameNode(self) {
 				continue
 			}
 
@@ -439,7 +445,7 @@ func (n *Node) repairReplicas() bool {
 			copies++
 		}
 
-		if copies < replicaCount {
+		if copies < desiredReplicaCount {
 			allSuccessful = false
 		}
 	}

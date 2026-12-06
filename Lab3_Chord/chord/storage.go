@@ -2,13 +2,16 @@ package main
 
 import (
 	"fmt"
-	"log"
+	"math/big"
 	"os"
 	"path/filepath"
 )
 
+const replicaCount = 3
+
 type StoreFileRequest struct {
 	Filename string
+	Hash     *big.Int
 	Contents []byte
 }
 
@@ -25,15 +28,23 @@ type GetFileReply struct {
 	Contents []byte
 }
 
-func (n *Node) receiveFile(req StoreFileRequest) {
-	if n.Files == nil {
-		n.Files = make(map[string][]byte)
+func (n *Node) receiveFile(file StoreFileRequest) {
+	if n.FilesContent == nil {
+		n.FilesContent = make(map[string][]byte)
+	}
+	if n.FilesNameHash == nil {
+		n.FilesNameHash = make(map[string]*big.Int)
 	}
 
-	n.Files[req.Filename] = req.Contents
+	n.FilesContent[file.Filename] = append([]byte(nil), file.Contents...)
+
+	if file.Hash != nil {
+		n.FilesNameHash[file.Filename] = new(big.Int).Set(file.Hash)
+	} else {
+		n.FilesNameHash[file.Filename] = hashString(file.Filename)
+	}
 }
 
-// Stores file on given node
 func (n *Node) ReceiveFile(req StoreFileRequest, reply *StoreFileReply) error {
 	n.mu.Lock()
 	defer n.mu.Unlock()
@@ -44,63 +55,8 @@ func (n *Node) ReceiveFile(req StoreFileRequest, reply *StoreFileReply) error {
 	return nil
 }
 
-// hash file, locates it and stores it
-func (n *Node) StoreFile(path string) error {
-	contents, err := os.ReadFile(path)
-	if err != nil {
-		return fmt.Errorf("could not read file: %w", err)
-	}
-
-	filename := filepath.Base(path)
-
-	key := hashString(filename)
-
-	// n.find is thread safe
-	owner, err := n.find(key, n.SelfRef)
-	if err != nil {
-		return err
-	}
-
-	request := StoreFileRequest{
-		Filename: filename,
-		Contents: contents,
-	}
-
-	var reply StoreFileReply
-
-	if owner.sameNode(n.SelfRef) {
-		n.mu.Lock()
-		n.receiveFile(request)
-		n.mu.Unlock()
-		reply.Success = true
-	} else {
-		err = call(
-			owner,
-			"Chord.ReceiveFile",
-			request,
-			&reply,
-		)
-	}
-
-	if err != nil {
-		return fmt.Errorf("could not upload file: %w", err)
-	}
-
-	if !reply.Success {
-		return fmt.Errorf("file upload failed")
-	}
-
-	fmt.Printf("Stored %s at %s:%d\n",
-		filename, owner.IpAddr, owner.IpPort)
-
-	return nil
-}
-
 // Stores a file on one node, either locally or through RPC.
-func (n *Node) storeFileOnNode(
-	target NodeRef,
-	request StoreFileRequest,
-) error {
+func (n *Node) storeFileOnNode(target NodeRef, request StoreFileRequest) error {
 	if target.sameNode(n.SelfRef) {
 		n.mu.Lock()
 		defer n.mu.Unlock()
@@ -146,6 +102,8 @@ func (n *Node) StoreFileRobust(path string) error {
 
 	if owner.sameNode(n.SelfRef) {
 		n.mu.RLock()
+		// still no idea how this ... work lol
+		// Got it, it unpacks Successors cus it has to be NodeRed and not []NodeRef
 		successors = append([]NodeRef(nil), n.Successors...)
 		n.mu.RUnlock()
 	} else {
@@ -163,13 +121,11 @@ func (n *Node) StoreFileRobust(path string) error {
 		successors = reply.Successors
 	}
 
-	desiredCopies := (len(successors) + 1) / 2
-	if desiredCopies < 2 {
-		desiredCopies = 2
-	}
+	desiredCopies := replicaCount
 
 	request := StoreFileRequest{
 		Filename: filename,
+		Hash:     key,
 		Contents: contents,
 	}
 
@@ -207,7 +163,7 @@ func (n *Node) StoreFileRobust(path string) error {
 }
 
 func (n *Node) getFile(filename string) ([]byte, bool) {
-	contents, exists := n.Files[filename]
+	contents, exists := n.FilesContent[filename]
 	return contents, exists
 }
 
@@ -223,87 +179,156 @@ func (n *Node) GetFile(req GetFileRequest, reply *GetFileReply) error {
 	return nil
 }
 
-// hash filename, finds it and gets its content
+// tryGetFile tries to retrieve a file from a specific node.
+// It returns the contents, whether the file was found, and any RPC error.
+func (n *Node) tryGetFile(
+	target NodeRef,
+	filename string,
+) ([]byte, bool, error) {
+	if target.ID == nil {
+		return nil, false, fmt.Errorf("invalid node reference")
+	}
+
+	var reply GetFileReply
+
+	if target.sameNode(n.SelfRef) {
+		n.mu.RLock()
+		contents, exists := n.getFile(filename)
+		n.mu.RUnlock()
+
+		return contents, exists, nil
+	}
+	err := call(
+		target,
+		"Chord.GetFile",
+		GetFileRequest{Filename: filename},
+		&reply,
+	)
+	if err != nil {
+		return nil, false, err
+	}
+
+	return reply.Contents, reply.Found, nil
+}
+
+func printFoundFile(target NodeRef, contents []byte) {
+	fmt.Printf("Found on ID: %s\n", target.ID.Text(16))
+	fmt.Printf("Found on Address: %s\n", target.Address())
+	fmt.Printf("File Contents:\n%s\n", contents)
+}
+
+// containsNode checks whether a node is already in a list.
+func containsNode(nodes []NodeRef, candidate NodeRef) bool {
+	for _, node := range nodes {
+		if node.sameNode(candidate) {
+			return true
+		}
+	}
+	return false
+}
+
 func (n *Node) Lookup(filename string) error {
 	key := hashString(filename)
 
-	owner, err := n.find(key, n.SelfRef)
-	if err != nil {
-		return fmt.Errorf("could not find file owner: %w", err)
-	}
+	n.mu.RLock()
+	selfRef := n.SelfRef
+	localSuccessors := append([]NodeRef(nil), n.Successors...)
+	n.mu.RUnlock()
 
-	var successors []NodeRef
+	tried := make([]NodeRef, 0)
 
-	if owner.sameNode(n.SelfRef) {
-		n.mu.RLock()
-		successors = append([]NodeRef(nil), n.Successors...)
-		n.mu.RUnlock()
-	} else {
-		var listReply SuccessorListReply
+	// 1. Find and try the original owner.
+	owner, findErr := n.find(key, selfRef)
 
-		if err := call(
-			owner,
-			"Chord.GetSuccessorList",
-			Empty{},
-			&listReply,
-		); err != nil {
-			return fmt.Errorf("could not get successor list: %w", err)
+	if findErr == nil && owner.ID != nil {
+		contents, found, err := n.tryGetFile(owner, filename)
+		tried = appendUniqueNode(tried, owner)
+
+		if err == nil && found {
+			printFoundFile(owner, contents)
+			return nil
 		}
 
-		successors = listReply.Successors
-	}
+		// 2. If the owner is in our local successor list,
+		// try the successors after it.
+		ownerIdx := -1
 
-	targets := []NodeRef{owner}
-
-	for _, successor := range successors {
-		duplicate := false
-
-		for _, target := range targets {
-			if target.sameNode(successor) {
-				duplicate = true
+		for i, succ := range localSuccessors {
+			if succ.ID != nil && succ.sameNode(owner) {
+				ownerIdx = i
 				break
 			}
 		}
 
-		if !duplicate {
-			targets = append(targets, successor)
+		if ownerIdx != -1 {
+			for i := ownerIdx + 1; i < len(localSuccessors); i++ {
+				candidate := localSuccessors[i]
+
+				if containsNode(tried, candidate) {
+					continue
+				}
+
+				contents, found, err := n.tryGetFile(candidate, filename)
+				tried = appendUniqueNode(tried, candidate)
+
+				if err == nil && found {
+					printFoundFile(candidate, contents)
+					return nil
+				}
+			}
 		}
 	}
 
-	for _, target := range targets {
-		var reply GetFileReply
+	// 3. Use a nearby node to discover more possible replicas.
+	// This also runs if the initial find() failed.
+	if owner.ID != nil {
+		predecessor := n.closestPrecedingNode(owner.ID)
 
-		if target.sameNode(n.SelfRef) {
-			n.mu.RLock()
-			contents, exists := n.getFile(filename)
-			reply.Found = exists
-			reply.Contents = contents
-			n.mu.RUnlock()
-		} else {
+		if predecessor.ID != nil && !containsNode(tried, predecessor) {
+			var successorReply SuccessorListReply
+
 			err := call(
-				target,
-				"Chord.GetFile",
-				GetFileRequest{Filename: filename},
-				&reply,
+				predecessor,
+				"Chord.GetSuccessorList",
+				Empty{},
+				&successorReply,
 			)
 
-			if err != nil {
-				log.Printf(
-					"Could not contact %s: %v",
-					target.Address(),
-					err,
-				)
-				continue
+			if err == nil {
+				for _, candidate := range successorReply.Successors {
+					if containsNode(tried, candidate) {
+						continue
+					}
+
+					contents, found, err := n.tryGetFile(candidate, filename)
+					tried = appendUniqueNode(tried, candidate)
+
+					if err == nil && found {
+						printFoundFile(candidate, contents)
+						return nil
+					}
+				}
 			}
 		}
+	}
 
-		if reply.Found {
+	// 4. If the original lookup failed, try our local successors
+	for _, candidate := range localSuccessors {
+		if candidate.ID == nil || containsNode(tried, candidate) {
+			continue
+		}
+
+		contents, found, err := n.tryGetFile(candidate, filename)
+		tried = appendUniqueNode(tried, candidate)
+
+		if err == nil && found {
+			printFoundFile(candidate, contents)
 			return nil
 		}
 	}
 
 	return fmt.Errorf(
-		"file %q was not found on owner or its successors",
+		"file %q was not found on its owner or any reachable replica",
 		filename,
 	)
 }

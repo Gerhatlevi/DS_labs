@@ -73,6 +73,18 @@ func (n *Node) findSuccessor(id *big.Int) (bool, NodeRef) {
 	return false, next
 }
 
+func (n *Node) FindSuccessor(req FindSuccessorRequest, reply *FindSuccessorReply) error {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+
+	found, next := n.findSuccessor(req.ID)
+
+	reply.Found = found
+	reply.Node = next
+
+	return nil
+}
+
 // closestPrecedingNode returns the closest known node
 // that precedes id on the Chord ring.
 func (n *Node) closestPrecedingNode(id *big.Int) NodeRef {
@@ -153,17 +165,6 @@ func (n *Node) find(id *big.Int, start NodeRef) (NodeRef, error) {
 			)
 		}
 
-		// NOTE: I don't think the following is necessary, if we got back to
-		// the initial node, we found the next node
-		/*
-			if nextNode.IpAddr == current.IpAddr {
-				return NodeRef{}, fmt.Errorf(
-					"lookup stalled at node %s",
-					current.IpAddr,
-				)
-			}
-		*/
-
 		current = nextNode
 	}
 
@@ -171,16 +172,4 @@ func (n *Node) find(id *big.Int, start NodeRef) (NodeRef, error) {
 		"lookup failed: exceeded maximum of %d steps",
 		maxSteps,
 	)
-}
-
-func (n *Node) FindSuccessor(req FindSuccessorRequest, reply *FindSuccessorReply) error {
-	n.mu.Lock()
-	defer n.mu.Unlock()
-
-	found, next := n.findSuccessor(req.ID)
-
-	reply.Found = found
-	reply.Node = next
-
-	return nil
 }

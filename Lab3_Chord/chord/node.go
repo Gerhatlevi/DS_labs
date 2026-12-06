@@ -15,12 +15,12 @@ type NodeRef struct {
 	ID     *big.Int
 }
 
-type JoinTransferRequest struct {
-	Node NodeRef
-}
-
 type JoinTransferReply struct {
 	Files []StoreFileRequest
+}
+
+type JoinTransferRequest struct {
+	Node NodeRef
 }
 
 func (n *NodeRef) Address() string {
@@ -28,13 +28,14 @@ func (n *NodeRef) Address() string {
 }
 
 type Node struct {
-	mu          sync.RWMutex
-	SelfRef     NodeRef
-	Successors  []NodeRef
-	Predecessor *NodeRef
-	FingerTable []NodeRef
-	NextFinger  int
-	Files       map[string][]byte
+	mu            sync.RWMutex
+	SelfRef       NodeRef
+	Successors    []NodeRef
+	Predecessor   *NodeRef
+	FingerTable   []NodeRef
+	NextFinger    int
+	FilesNameHash map[string]*big.Int
+	FilesContent  map[string][]byte
 }
 
 // Creates empty ring with 1 node initialized to null or itself
@@ -56,7 +57,7 @@ func (n *Node) create(r int) {
 	}
 }
 
-// Called by a node that is joining immediately before this node.
+// Called by a node that is joining immediately (space wise) before this node.
 func (n *Node) JoinTransfer(req JoinTransferRequest, reply *JoinTransferReply) error {
 	n.mu.Lock()
 	defer n.mu.Unlock()
@@ -64,29 +65,31 @@ func (n *Node) JoinTransfer(req JoinTransferRequest, reply *JoinTransferReply) e
 	joiningNode := req.Node
 
 	var predecessorID *big.Int
-
 	if n.Predecessor == nil {
-		if len(n.Successors) == 0 ||
-			!n.Successors[0].sameNode(n.SelfRef) {
-			return fmt.Errorf("successor has no known predecessor")
-		}
-
 		predecessorID = n.SelfRef.ID
 	} else {
 		predecessorID = n.Predecessor.ID
 	}
 
-	if n.Predecessor != nil &&
-		!between(joiningNode.ID, predecessorID, n.SelfRef.ID, false) {
-		return fmt.Errorf("joining node is not in our predecessor interval")
-	}
-
-	for filename, contents := range n.Files {
-		fileID := hashString(filename)
+	for filename, fileID := range n.FilesNameHash {
+		if fileID == nil {
+			continue
+		}
 
 		if between(fileID, predecessorID, joiningNode.ID, true) {
+			contents, ok := n.FilesContent[filename]
+			if !ok {
+				continue
+			}
+
+			var clonedHash *big.Int
+			if fileID != nil {
+				clonedHash = new(big.Int).Set(fileID)
+			}
+
 			reply.Files = append(reply.Files, StoreFileRequest{
 				Filename: filename,
+				Hash:     clonedHash,
 				Contents: append([]byte(nil), contents...),
 			})
 		}
@@ -123,8 +126,25 @@ func (n *Node) join(bootstrap NodeRef, r int) error {
 	n.NextFinger = 0
 
 	n.Successors = make([]NodeRef, r)
-	for i := 0; i < r; i++ {
-		n.Successors[i] = succNode
+	n.Successors[0] = succNode
+
+	var listReply SuccessorListReply
+	var remoteSuccessors []NodeRef
+	if !succNode.sameNode(n.SelfRef) {
+		if err := call(succNode, "Chord.GetSuccessorList", Empty{}, &listReply); err == nil {
+			remoteSuccessors = listReply.Successors
+		}
+	}
+
+	for _, cand := range remoteSuccessors {
+		if len(n.Successors) >= r {
+			break
+		}
+		n.Successors = appendUniqueNode(n.Successors, cand)
+	}
+
+	for len(n.Successors) < r {
+		n.Successors = append(n.Successors, n.Successors[len(n.Successors)-1])
 	}
 
 	n.FingerTable = make([]NodeRef, FingerTableSize+1)
@@ -172,8 +192,8 @@ func (n *Node) PrintState() {
 
 	fmt.Println("========== STORED FILES ==========")
 
-	filenames := make([]string, 0, len(n.Files))
-	for filename := range n.Files {
+	filenames := make([]string, 0, len(n.FilesContent))
+	for filename := range n.FilesContent {
 		filenames = append(filenames, filename)
 	}
 
@@ -183,7 +203,11 @@ func (n *Node) PrintState() {
 		fmt.Println("No files stored.")
 	} else {
 		for _, filename := range filenames {
-			fmt.Println(filename)
+			if hash, ok := n.FilesNameHash[filename]; ok && hash != nil {
+				fmt.Printf("%s (%s)\n", filename, hash.Text(16))
+			} else {
+				fmt.Println(filename)
+			}
 		}
 	}
 
