@@ -86,7 +86,7 @@ func (n *Node) GetPredecessor(req Empty, reply *NodeReply) error {
 	return nil
 }
 
-// Verifies immediate successor, if that has a better predecessor than that will be n's new immadiate successor
+// Verifies immediate successor, if that has a better predecessor than that will be n's new immediate successor
 func (n *Node) stabilize() bool {
 	n.mu.RLock()
 
@@ -111,8 +111,7 @@ func (n *Node) stabilize() bool {
 	}
 
 	// 1. Find the first reachable successor.
-	var successor NodeRef
-	found := false
+	successor := self
 
 	for _, candidate := range oldSuccessors {
 		if candidate.ID == nil || candidate.sameNode(self) {
@@ -121,13 +120,8 @@ func (n *Node) stabilize() bool {
 
 		if n.checkGiven(candidate) {
 			successor = candidate
-			found = true
 			break
 		}
-	}
-
-	if !found {
-		successor = self
 	}
 
 	// 2. Check whether our successor has a closer predecessor that should be our successor
@@ -193,21 +187,18 @@ func (n *Node) stabilize() bool {
 	}
 
 	// 4. Construct our new successor list.
-	newSuccessors := make([]NodeRef, 0, r)
+	newSuccessors := []NodeRef{successor}
 
-	newSuccessors = appendUniqueNode(
-		newSuccessors,
-		successor,
-	)
+	if r > 1 {
+		for _, candidate := range remoteSuccessors {
+			newSuccessors = appendUniqueNode(
+				newSuccessors,
+				candidate,
+			)
 
-	for _, candidate := range remoteSuccessors {
-		newSuccessors = appendUniqueNode(
-			newSuccessors,
-			candidate,
-		)
-
-		if len(newSuccessors) >= r {
-			break
+			if len(newSuccessors) >= r {
+				break
+			}
 		}
 	}
 
@@ -357,6 +348,8 @@ func (n *Node) checkPredecessor() bool {
 }
 
 // Simple RPC to notify a calling node if this node n is available
+// NOTE: we do not need any mutexes here because it will always respond
+// true unless this node is down
 func (n *Node) Ping(req Empty, reply *PingReply) error {
 	reply.Alive = true
 	return nil

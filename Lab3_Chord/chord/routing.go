@@ -135,7 +135,6 @@ func (n *Node) find(id *big.Int, start NodeRef) (NodeRef, error) {
 
 			reply.Found = found
 			reply.Node = next
-
 		} else {
 			err := call(
 				current,
