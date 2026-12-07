@@ -175,6 +175,13 @@ func main() {
 	startStabilizationRoutine(*fixFingersMs, node.fixFingers, &node)
 	startStabilizationRoutine(*checkPredecessorMs, node.checkPredecessor, &node)
 
+	// generate file names with the established node ids for debug purposes
+	file, err := os.Create(fmt.Sprintf("node_id_%s", node.SelfRef.ID.Text(16)))
+	if err != nil {
+		log.Fatal(err)
+	}
+	file.Close()
+
 	// start the server in a different go routine
 	go func() {
 		if err := node.startServer(); err != nil {
