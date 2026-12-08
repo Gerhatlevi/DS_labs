@@ -1,8 +1,9 @@
 package main
 
 import (
+	"log"
 	"math/big"
-	"sync"
+	"math/rand/v2"
 )
 
 // https://www.youtube.com/watch?v=1QdKhNpsj8M
@@ -11,20 +12,22 @@ import (
 const (
 	IDBits = 160
 	K      = 20
+	alpha  = 3
 )
 
-type KameNode struct {
-	mu            sync.RWMutex
-	SelfRef       NodeRef
-	Successors    []NodeRef
-	Predecessor   *NodeRef
-	FilesNameHash map[string]*big.Int
-	FilesContent  map[string][]byte
-	KBuckets      [IDBits][]NodeRef
+// function implementation of creating a random token to be used to validate ping responses
+func generateRandomToken() string {
+	return hashString(string(rand.IntN(2 ^ 160))).String()
 }
 
-func bucketIndex(selfID, otherID *big.Int) int {
-	distance := new(big.Int).Xor(selfID, otherID)
+func (node *Node) AssertIsKademlia() {
+	if !node.IsKademlia {
+		log.Fatal("Attempted calling a Kademlia function when Node is not in Kademlia mode")
+	}
+}
+
+func (node *Node) bucketIndex(otherID *big.Int) int {
+	distance := new(big.Int).Xor(node.SelfRef.ID, otherID)
 
 	if distance.Sign() == 0 {
 		return -1
@@ -33,20 +36,36 @@ func bucketIndex(selfID, otherID *big.Int) int {
 	return distance.BitLen() - 1
 }
 
-func (n *KameNode) ping(contact NodeRef) bool {
+// Used for getting the node that belongs to this ID or is the closest
+// based on the Kademlia XOR heuristic function
+func (n *Node) LookupNodeInBucket(id *big.Int) NodeRef {
+	n.AssertIsKademlia()
+
+	index := n.bucketIndex(id)
+
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.KBuckets[index][0]
+}
+
+func (n *Node) ping(contact NodeRef) bool {
+	request := PingRequest{generateRandomToken()}
 	var reply PingReply
 
 	err := call(
 		contact,
 		"Chord.Ping",
-		Empty{},
+		request,
 		&reply,
 	)
+	if reply.Token != request.Token {
+		log.Print("Failed token check from ping request!")
+	}
 
 	return err == nil && reply.Alive
 }
 
-func (n *KameNode) addToBucket(contact NodeRef) bool {
+func (n *Node) addToBucket(contact NodeRef) bool {
 	if contact.ID == nil {
 		return false
 	}
@@ -61,7 +80,7 @@ func (n *KameNode) addToBucket(contact NodeRef) bool {
 		return false
 	}
 
-	index := bucketIndex(n.SelfRef.ID, contact.ID)
+	index := n.bucketIndex(contact.ID)
 	if index < 0 || index >= IDBits {
 		n.mu.Unlock()
 		return false
@@ -137,7 +156,7 @@ func (n *KameNode) addToBucket(contact NodeRef) bool {
 	return false
 }
 
-func (n *KameNode) removeFromBucket(contactID *big.Int) bool {
+func (n *Node) removeFromBucket(contactID *big.Int) bool {
 	if contactID == nil {
 		return false
 	}
@@ -149,7 +168,7 @@ func (n *KameNode) removeFromBucket(contactID *big.Int) bool {
 		return false
 	}
 
-	index := bucketIndex(n.SelfRef.ID, contactID)
+	index := n.bucketIndex(contactID)
 	if index < 0 || index >= IDBits {
 		return false
 	}
@@ -169,7 +188,7 @@ func (n *KameNode) removeFromBucket(contactID *big.Int) bool {
 	return false
 }
 
-func (n *KameNode) getBucketContacts(index int) []NodeRef {
+func (n *Node) getBucketContacts(index int) []NodeRef {
 	n.mu.RLock()
 	defer n.mu.RUnlock()
 

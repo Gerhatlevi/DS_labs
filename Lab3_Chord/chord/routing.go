@@ -86,26 +86,34 @@ func (n *Node) FindSuccessor(req FindSuccessorRequest, reply *FindSuccessorReply
 }
 
 // closestPrecedingNode returns the closest known node
-// that precedes id on the Chord ring.
+// that precedes id on the Chord ring. This is dependent on
+// if we are running in base Chord mode or as Kademlia.
+// If running with base Chord, then we lookup the next node
+// based on the finger table. If running with Kademlia, we
+// use the XOR heuristic and do a final linear sweep.
 func (n *Node) closestPrecedingNode(id *big.Int) NodeRef {
-	// Search finger table from highest index to lowest.
-	// We do not care about fingertable 0
-	for i := len(n.FingerTable) - 1; i >= 1; i-- {
-		finger := n.FingerTable[i]
+	if n.IsKademlia {
 
-		if finger.ID == nil {
-			continue
+	} else {
+		// Search finger table from highest index to lowest.
+		// We do not care about fingertable 0
+		for i := len(n.FingerTable) - 1; i >= 1; i-- {
+			finger := n.FingerTable[i]
+
+			if finger.ID == nil {
+				continue
+			}
+
+			// Check whether finger is in (self, id).
+			if between(finger.ID, n.SelfRef.ID, id, false) {
+				return finger
+			}
 		}
 
-		// Check whether finger is in (self, id).
-		if between(finger.ID, n.SelfRef.ID, id, false) {
-			return finger
+		// If no suitable finger was found, use the successor.
+		if len(n.Successors) > 0 {
+			return n.Successors[0]
 		}
-	}
-
-	// If no suitable finger was found, use the successor.
-	if len(n.Successors) > 0 {
-		return n.Successors[0]
 	}
 
 	// If there is no successor, this node is alone in the ring.
@@ -152,6 +160,8 @@ func (n *Node) find(id *big.Int, start NodeRef) (NodeRef, error) {
 		}
 
 		if reply.Found {
+			// TODO: figure out a good way to collect metrics here for Kademlia
+			// log.Printf("Found successor in %d steps", i)
 			return reply.Node, nil
 		}
 

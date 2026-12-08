@@ -62,16 +62,37 @@ func startStabilizationRoutine(duration int64, function func() bool, node *Node)
 	}(time.Now(), duration)
 }
 
+func getUserInput() (string, []string) {
+	fmt.Print("> ")
+	reader := bufio.NewReader(os.Stdin)
+	userInput, err := reader.ReadString('\n')
+
+	// used for handling EOF for ctrl+d in terminal
+	if err != nil {
+		os.Exit(0)
+	}
+
+	userInput = strings.TrimSuffix(userInput, "\n")
+	commandParts := strings.Split(userInput, " ")
+
+	command := commandParts[0]
+
+	return command, commandParts
+}
+
+// simple helper function to be used in visualizing the Chord ring
+func (node *Node) dumpIDToFile() {
+	// generate file names with the established node ids for debug purposes
+	file, err := os.Create(fmt.Sprintf("node_id_%s", node.SelfRef.ID.Text(16)))
+	if err != nil {
+		log.Fatal(err)
+	}
+	file.Close()
+}
+
 func (node *Node) handleCommands() {
 	for {
-		fmt.Print("> ")
-		reader := bufio.NewReader(os.Stdin)
-		userInput, _ := reader.ReadString('\n')
-
-		userInput = strings.TrimSuffix(userInput, "\n")
-		commandParts := strings.Split(userInput, " ")
-
-		command := commandParts[0]
+		command, commandParts := getUserInput()
 
 		// handle the supported commands for this particular Chord node
 		switch command {
@@ -90,12 +111,15 @@ func (node *Node) handleCommands() {
 			}
 		case "PrintState":
 			node.PrintState()
-		case "EOF":
-			os.Exit(0)
 		default:
 			log.Print("Command not recognized")
 		}
 	}
+}
+
+// Helper function for the Node struct that handles spinning up the main node and starting all goroutines
+// and rpc servers required for the Chord implementation to run
+func (node *Node) handleNode(chordIp string, chordPort int, numSuccessors int, stabilizeMs int64, fixFingersMs int64, checkPredecessorMs int64) {
 }
 
 func main() {
@@ -109,6 +133,8 @@ func main() {
 	var checkPredecessorMs = flag.Int64("tcp", 100, "The time in milliseconds between invocations of ‘check predecessor’. Represented as a base-10 integer. Must be a value in the range of [1,60000].")
 	var numSuccessors = flag.Int("r", 1, "The number of successors maintained by the Chord client. Represented as a base-10 integer. Must be a value in the range of [1,32].")
 	var clientID = flag.String("i", "", "The identifier (ID) assigned to the Chord client which will override the ID computed by the SHA1 sum of the client’s IP address and port number. If not given, uses the hash of the concatenated ip and port '<ip>:<port>''.")
+	var useKademlia = flag.Bool("k", false, "Specifies if Kademlia should be used for the routing instead of Chord")
+	var visualize = flag.Bool("v", false, "Determines whether or not to dump the IDs to a file to be used for visualizing the Chord ring")
 	flag.Parse()
 
 	if *ipAddr == "" {
@@ -147,13 +173,20 @@ func main() {
 		}
 	}
 
-	// setup the node
 	node := Node{
 		SelfRef: NodeRef{
 			IpAddr: *ipAddr,
 			IpPort: *ipPort,
 			ID:     cID,
 		},
+	}
+
+	if *useKademlia {
+		node.IsKademlia = true
+	}
+
+	if *visualize {
+		node.dumpIDToFile()
 	}
 
 	// connect to the existing chord ring
@@ -172,15 +205,12 @@ func main() {
 
 	// kick off a goroutine to handle stabilization
 	startStabilizationRoutine(*stabilizeMs, node.stabilize, &node)
-	startStabilizationRoutine(*fixFingersMs, node.fixFingers, &node)
 	startStabilizationRoutine(*checkPredecessorMs, node.checkPredecessor, &node)
 
-	// generate file names with the established node ids for debug purposes
-	file, err := os.Create(fmt.Sprintf("node_id_%s", node.SelfRef.ID.Text(16)))
-	if err != nil {
-		log.Fatal(err)
+	// only need to fix fingers if we are not using Kademlia
+	if !node.IsKademlia {
+		startStabilizationRoutine(*fixFingersMs, node.fixFingers, &node)
 	}
-	file.Close()
 
 	// start the server in a different go routine
 	go func() {

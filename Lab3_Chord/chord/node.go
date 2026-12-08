@@ -32,10 +32,14 @@ type Node struct {
 	SelfRef       NodeRef
 	Successors    []NodeRef
 	Predecessor   *NodeRef
-	FingerTable   []NodeRef
-	NextFinger    int
 	FilesNameHash map[string]*big.Int
 	FilesContent  map[string][]byte
+	FingerTable   []NodeRef
+	NextFinger    int
+
+	// used for the Kademlia implementation, if specified
+	IsKademlia bool
+	KBuckets   [IDBits][]NodeRef
 }
 
 // Creates empty ring with 1 node initialized to null or itself
@@ -51,9 +55,12 @@ func (n *Node) create(r int) {
 		n.Successors[i] = n.SelfRef
 	}
 
-	n.FingerTable = make([]NodeRef, FingerTableSize+1)
-	for i := 1; i <= FingerTableSize; i++ {
-		n.FingerTable[i] = n.SelfRef
+	// only use FingerTable in base chord implementation
+	if !n.IsKademlia {
+		n.FingerTable = make([]NodeRef, FingerTableSize+1)
+		for i := 1; i <= FingerTableSize; i++ {
+			n.FingerTable[i] = n.SelfRef
+		}
 	}
 }
 
@@ -147,9 +154,12 @@ func (n *Node) join(bootstrap NodeRef, r int) error {
 		n.Successors = append(n.Successors, n.Successors[len(n.Successors)-1])
 	}
 
-	n.FingerTable = make([]NodeRef, FingerTableSize+1)
-	for i := 1; i <= FingerTableSize; i++ {
-		n.FingerTable[i] = succNode
+	// we only use FingerTable for base Chord implementation
+	if !n.IsKademlia {
+		n.FingerTable = make([]NodeRef, FingerTableSize+1)
+		for i := 1; i <= FingerTableSize; i++ {
+			n.FingerTable[i] = succNode
+		}
 	}
 
 	for _, file := range transferReply.Files {
@@ -228,17 +238,22 @@ func (n *Node) PrintState() {
 		successor.printNodeInfo()
 	}
 
-	fmt.Println("========== FINGER TABLE ==========")
+	if n.IsKademlia {
+		fmt.Println("========== K-BUCKETS ==========")
+		// TODO: maybe just optional here
+	} else {
+		fmt.Println("========== FINGER TABLE ==========")
 
-	for i := 1; i < len(n.FingerTable); i++ {
-		finger := n.FingerTable[i]
+		for i := 1; i < len(n.FingerTable); i++ {
+			finger := n.FingerTable[i]
 
-		if i > 1 && finger.sameNode(n.FingerTable[i-1]) {
-			continue
+			if i > 1 && finger.sameNode(n.FingerTable[i-1]) {
+				continue
+			}
+
+			fmt.Printf("Finger %d: ", i)
+			finger.printNodeInfo()
 		}
-
-		fmt.Printf("Finger %d: ", i)
-		finger.printNodeInfo()
 	}
 
 	fmt.Println("==============================")

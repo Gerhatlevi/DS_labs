@@ -10,8 +10,13 @@ type Success struct {
 	Success bool
 }
 
+type PingRequest struct {
+	Token string
+}
+
 type PingReply struct {
 	Alive bool
+	Token string
 }
 
 type NotifyRequest struct {
@@ -61,14 +66,18 @@ func (n *Node) checkGiven(candidate NodeRef) bool {
 		return true
 	}
 
+	request := PingRequest{generateRandomToken()}
 	var reply PingReply
 
 	err := call(
 		candidate,
 		"Chord.Ping",
-		Empty{},
+		&request,
 		&reply,
 	)
+	if err == nil && reply.Token != request.Token {
+		log.Printf("Failed token check from ping request!")
+	}
 
 	return err == nil && reply.Alive
 }
@@ -328,14 +337,18 @@ func (n *Node) checkPredecessor() bool {
 	predecessor := *n.Predecessor
 	n.mu.Unlock()
 
+	request := PingRequest{generateRandomToken()}
 	reply := PingReply{Alive: false}
 
 	err := call(
 		predecessor,
 		"Chord.Ping",
-		Empty{},
+		&request,
 		&reply,
 	)
+	if err == nil && reply.Token != request.Token {
+		log.Print("Failed token check from ping request!")
+	}
 
 	if err != nil || !reply.Alive {
 		n.mu.Lock()
@@ -350,8 +363,9 @@ func (n *Node) checkPredecessor() bool {
 // Simple RPC to notify a calling node if this node n is available
 // NOTE: we do not need any mutexes here because it will always respond
 // true unless this node is down
-func (n *Node) Ping(req Empty, reply *PingReply) error {
+func (n *Node) Ping(req *PingRequest, reply *PingReply) error {
 	reply.Alive = true
+	reply.Token = req.Token
 	return nil
 }
 
