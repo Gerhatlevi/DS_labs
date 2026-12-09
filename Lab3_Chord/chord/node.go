@@ -67,7 +67,6 @@ func (n *Node) create(r int) {
 // Called by a node that is joining immediately (space wise) before this node.
 func (n *Node) JoinTransfer(req JoinTransferRequest, reply *JoinTransferReply) error {
 	n.mu.Lock()
-	defer n.mu.Unlock()
 
 	joiningNode := req.Node
 
@@ -104,6 +103,8 @@ func (n *Node) JoinTransfer(req JoinTransferRequest, reply *JoinTransferReply) e
 
 	pred := joiningNode
 	n.Predecessor = &pred
+
+	n.mu.Unlock()
 
 	if n.IsKademlia {
 		n.addToBucket(joiningNode)

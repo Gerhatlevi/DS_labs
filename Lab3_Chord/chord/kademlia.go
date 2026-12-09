@@ -80,8 +80,6 @@ func (n *Node) addToBucket(contact NodeRef) bool {
 		return false
 	}
 
-	contact.ID = new(big.Int).Set(contact.ID)
-
 	n.mu.Lock()
 
 	if n.SelfRef.ID == nil ||
