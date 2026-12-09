@@ -105,6 +105,10 @@ func (n *Node) JoinTransfer(req JoinTransferRequest, reply *JoinTransferReply) e
 	pred := joiningNode
 	n.Predecessor = &pred
 
+	if n.IsKademlia {
+		n.addToBucket(joiningNode)
+	}
+
 	return nil
 }
 
@@ -167,6 +171,14 @@ func (n *Node) join(bootstrap NodeRef, r int) error {
 	}
 
 	n.mu.Unlock()
+
+	if n.IsKademlia {
+		n.addToBucket(succNode)
+
+		for _, contact := range remoteSuccessors {
+			n.addToBucket(contact)
+		}
+	}
 
 	return nil
 }
@@ -240,7 +252,18 @@ func (n *Node) PrintState() {
 
 	if n.IsKademlia {
 		fmt.Println("========== K-BUCKETS ==========")
-		// TODO: maybe just optional here
+		for i, bucket := range n.KBuckets {
+			if len(bucket) == 0 {
+				continue
+			}
+
+			fmt.Printf("Bucket %d (%d/%d contacts):\n", i, len(bucket), K)
+
+			for j, contact := range bucket {
+				fmt.Printf("  Contact %d: ", j+1)
+				contact.printNodeInfo()
+			}
+		}
 	} else {
 		fmt.Println("========== FINGER TABLE ==========")
 

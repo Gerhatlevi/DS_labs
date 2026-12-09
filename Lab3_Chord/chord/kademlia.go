@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"log"
 	"math/big"
 	"math/rand/v2"
@@ -14,6 +15,15 @@ const (
 	K      = 20
 	alpha  = 3
 )
+
+type FindNodeRequest struct {
+	TargetID *big.Int
+	Sender   NodeRef
+}
+
+type FindNodeReply struct {
+	Closest NodeRef
+}
 
 // function implementation of creating a random token to be used to validate ping responses
 func generateRandomToken() string {
@@ -49,7 +59,7 @@ func (n *Node) LookupNodeInBucket(id *big.Int) NodeRef {
 }
 
 func (n *Node) ping(contact NodeRef) bool {
-	request := PingRequest{generateRandomToken()}
+	request := PingRequest{generateRandomToken(), n.SelfRef}
 	var reply PingReply
 
 	err := call(
@@ -62,7 +72,7 @@ func (n *Node) ping(contact NodeRef) bool {
 		log.Print("Failed token check from ping request!")
 	}
 
-	return err == nil && reply.Alive
+	return err == nil && reply.Alive && reply.Token == request.Token
 }
 
 func (n *Node) addToBucket(contact NodeRef) bool {
@@ -156,55 +166,239 @@ func (n *Node) addToBucket(contact NodeRef) bool {
 	return false
 }
 
-func (n *Node) removeFromBucket(contactID *big.Int) bool {
-	if contactID == nil {
-		return false
+func (n *Node) findClosestNode(targetID *big.Int) NodeRef {
+	n.AssertIsKademlia()
+
+	if targetID == nil {
+		return NodeRef{}
 	}
 
-	n.mu.Lock()
-	defer n.mu.Unlock()
-
-	if n.SelfRef.ID == nil {
-		return false
-	}
-
-	index := n.bucketIndex(contactID)
-	if index < 0 || index >= IDBits {
-		return false
-	}
-
-	bucket := n.KBuckets[index]
-
-	for i, contact := range bucket {
-		if contact.ID != nil && contact.ID.Cmp(contactID) == 0 {
-			n.KBuckets[index] = append(
-				bucket[:i],
-				bucket[i+1:]...,
-			)
-			return true
-		}
-	}
-
-	return false
-}
-
-func (n *Node) getBucketContacts(index int) []NodeRef {
 	n.mu.RLock()
 	defer n.mu.RUnlock()
 
-	if index < 0 || index >= IDBits {
-		return nil
-	}
+	var closest NodeRef
+	var closestDistance *big.Int
 
-	bucket := n.KBuckets[index]
-	contacts := make([]NodeRef, len(bucket))
-	copy(contacts, bucket)
+	for _, bucket := range n.KBuckets {
+		for _, contact := range bucket {
+			if contact.ID == nil || contact.sameNode(n.SelfRef) {
+				continue
+			}
 
-	for i := range contacts {
-		if contacts[i].ID != nil {
-			contacts[i].ID = new(big.Int).Set(contacts[i].ID)
+			distance := new(big.Int).Xor(
+				contact.ID,
+				targetID,
+			)
+
+			if closestDistance == nil ||
+				distance.Cmp(closestDistance) < 0 {
+
+				closest = contact
+				closestDistance = distance
+			}
 		}
 	}
 
-	return contacts
+	return closest
+}
+
+func (n *Node) FindNode(req FindNodeRequest, reply *FindNodeReply) error {
+	n.AssertIsKademlia()
+
+	if req.TargetID == nil {
+		return fmt.Errorf("FindNode: target ID is nil")
+	}
+
+	if req.Sender.ID != nil {
+		n.addToBucket(req.Sender)
+	}
+
+	closest := n.findClosestNode(req.TargetID)
+
+	selfDistance := new(big.Int).Xor(
+		n.SelfRef.ID,
+		req.TargetID,
+	)
+
+	if closest.ID == nil {
+		closest = n.SelfRef
+	} else {
+		contactDistance := new(big.Int).Xor(
+			closest.ID,
+			req.TargetID,
+		)
+
+		if selfDistance.Cmp(contactDistance) < 0 {
+			closest = n.SelfRef
+		}
+	}
+
+	reply.Closest = closest
+
+	return nil
+}
+
+func (n *Node) askFindNode(contact NodeRef, targetID *big.Int) (NodeRef, error) {
+	if contact.ID == nil {
+		return NodeRef{}, fmt.Errorf("contact has no ID")
+	}
+
+	if targetID == nil {
+		return NodeRef{}, fmt.Errorf("target ID is nil")
+	}
+
+	request := FindNodeRequest{
+		TargetID: targetID,
+		Sender:   n.SelfRef,
+	}
+
+	var reply FindNodeReply
+
+	err := call(contact, "Chord.FindNode", request, &reply)
+	if err != nil {
+		return NodeRef{}, err
+	}
+
+	if reply.Closest.ID == nil {
+		return NodeRef{}, fmt.Errorf("remote node returned an empty contact")
+	}
+
+	return reply.Closest, nil
+}
+
+func (n *Node) kademliaLookup(
+	targetID *big.Int,
+) (NodeRef, error) {
+	n.AssertIsKademlia()
+
+	if targetID == nil {
+		return NodeRef{}, fmt.Errorf("target ID is nil")
+	}
+
+	current := n.findClosestNode(targetID)
+
+	if current.ID == nil {
+		current = n.SelfRef
+	}
+
+	visited := make(map[string]bool)
+
+	for {
+		visited[current.ID.String()] = true
+
+		next, err := n.askFindNode(current, targetID)
+		if err != nil {
+			return current, fmt.Errorf(
+				"failed to query node %s: %w",
+				current.ID.String(),
+				err,
+			)
+		}
+
+		currentDistance := new(big.Int).Xor(
+			current.ID,
+			targetID,
+		)
+
+		nextDistance := new(big.Int).Xor(
+			next.ID,
+			targetID,
+		)
+
+		if nextDistance.Cmp(currentDistance) >= 0 {
+			return current, nil
+		}
+
+		if visited[next.ID.String()] {
+			return current, nil
+		}
+
+		n.addToBucket(next)
+
+		current = next
+	}
+}
+
+func (n *Node) linearSweep(startNode NodeRef, filename string) (NodeRef, []byte, error) {
+	current := startNode
+	visited := make(map[string]bool)
+
+	for {
+		if current.ID == nil {
+			return NodeRef{}, nil, fmt.Errorf("invalid node reference")
+		}
+
+		id := current.ID.String()
+		if visited[id] {
+			return NodeRef{}, nil, fmt.Errorf(
+				"file %s not found after traversing the ring",
+			)
+		}
+		visited[id] = true
+
+		contents, found, err := n.tryGetFile(current, filename)
+		if err != nil {
+			return NodeRef{}, nil, err
+		}
+		if found {
+			return current, contents, nil
+		}
+
+		var reply SuccessorListReply
+		err = call(current, "Chord.GetSuccessorList", Empty{}, &reply)
+		if err != nil {
+			return NodeRef{}, nil, err
+		}
+
+		if len(reply.Successors) == 0 {
+			return NodeRef{}, nil, fmt.Errorf("node has no successors")
+		}
+
+		var last NodeRef
+
+		for _, successor := range reply.Successors {
+			if successor.ID == nil || visited[successor.ID.String()] {
+				continue
+			}
+
+			visited[successor.ID.String()] = true
+
+			contents, found, err := n.tryGetFile(successor, filename)
+			if err != nil {
+				return NodeRef{}, nil, err
+			}
+			if found {
+				return successor, contents, nil
+			}
+
+			last = successor
+		}
+
+		if last.ID == nil {
+			return NodeRef{}, nil, fmt.Errorf(
+				"file %s not found after traversing the ring",
+				filename,
+			)
+		}
+
+		current = last
+	}
+}
+
+func (n *Node) KademliaLookup(fileName string) error {
+	targetID := hashString(fileName)
+
+	startNode, err := n.kademliaLookup(targetID)
+	if err != nil {
+		return fmt.Errorf("Kademlia lookup failed: %w", err)
+	}
+
+	owner, content, err := n.linearSweep(startNode, fileName)
+	if err != nil {
+		return fmt.Errorf("linear sweep failed: %w", err)
+	}
+
+	printFoundFile(owner, content)
+
+	return nil
 }

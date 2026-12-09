@@ -98,9 +98,20 @@ func (node *Node) handleCommands() {
 		switch command {
 		case "Lookup":
 			fileName := commandParts[1]
-			if err := node.Lookup(fileName); err != nil {
+			algorithm := "Chord"
+			start := time.Now()
+			var err error
+			if node.IsKademlia {
+				err = node.KademliaLookup(fileName)
+				algorithm = "Kademlia"
+			} else {
+				err = node.Lookup(fileName)
+			}
+			if err != nil {
 				log.Print(err)
 			}
+			duration := time.Since(start)
+			log.Printf("%s lookup duration: %s", algorithm, duration)
 		case "StoreFile":
 			fileName := commandParts[1]
 			//if err := node.StoreFile(fileName); err != nil {

@@ -11,7 +11,8 @@ type Success struct {
 }
 
 type PingRequest struct {
-	Token string
+	Token  string
+	Sender NodeRef
 }
 
 type PingReply struct {
@@ -66,7 +67,7 @@ func (n *Node) checkGiven(candidate NodeRef) bool {
 		return true
 	}
 
-	request := PingRequest{generateRandomToken()}
+	request := PingRequest{generateRandomToken(), n.SelfRef}
 	var reply PingReply
 
 	err := call(
@@ -296,6 +297,10 @@ func (n *Node) Notify(req NotifyRequest, reply *Success) error {
 		reply.Success = true
 	}
 
+	if n.IsKademlia {
+		n.addToBucket(candidate)
+	}
+
 	return nil
 }
 
@@ -337,7 +342,7 @@ func (n *Node) checkPredecessor() bool {
 	predecessor := *n.Predecessor
 	n.mu.Unlock()
 
-	request := PingRequest{generateRandomToken()}
+	request := PingRequest{generateRandomToken(), n.SelfRef}
 	reply := PingReply{Alive: false}
 
 	err := call(
@@ -364,6 +369,9 @@ func (n *Node) checkPredecessor() bool {
 // NOTE: we do not need any mutexes here because it will always respond
 // true unless this node is down
 func (n *Node) Ping(req *PingRequest, reply *PingReply) error {
+	if req.Sender.ID != nil && n.IsKademlia {
+		n.addToBucket(req.Sender)
+	}
 	reply.Alive = true
 	reply.Token = req.Token
 	return nil

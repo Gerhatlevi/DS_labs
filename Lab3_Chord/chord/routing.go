@@ -7,7 +7,8 @@ import (
 )
 
 type FindSuccessorRequest struct {
-	ID *big.Int
+	ID     *big.Int
+	Sender NodeRef
 }
 
 type FindSuccessorReply struct {
@@ -74,6 +75,9 @@ func (n *Node) findSuccessor(id *big.Int) (bool, NodeRef) {
 }
 
 func (n *Node) FindSuccessor(req FindSuccessorRequest, reply *FindSuccessorReply) error {
+	if n.IsKademlia && req.Sender.ID != nil {
+		n.addToBucket(req.Sender)
+	}
 	n.mu.Lock()
 	defer n.mu.Unlock()
 
@@ -132,7 +136,8 @@ func (n *Node) find(id *big.Int, start NodeRef) (NodeRef, error) {
 		var reply FindSuccessorReply
 
 		request := FindSuccessorRequest{
-			ID: id,
+			ID:     id,
+			Sender: n.SelfRef,
 		}
 
 		// if we are starting at this node, just look it up ourselves
