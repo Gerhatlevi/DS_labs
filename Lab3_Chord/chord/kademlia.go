@@ -5,6 +5,8 @@ import (
 	"log"
 	"math/big"
 	"math/rand/v2"
+	"slices"
+	"sync"
 )
 
 // https://www.youtube.com/watch?v=1QdKhNpsj8M
@@ -22,7 +24,7 @@ type FindNodeRequest struct {
 }
 
 type FindNodeReply struct {
-	Closest NodeRef
+	KBucket []NodeRef
 }
 
 // function implementation of creating a random token to be used to validate ping responses
@@ -94,13 +96,22 @@ func (n *Node) addToBucket(contact NodeRef) bool {
 		return false
 	}
 
-	bucket := n.KBuckets[index]
+	bucket, ok := n.KBuckets[index]
+	if !ok {
+		bucket = []NodeRef{}
+		if index > n.MaxBucket {
+			n.MaxBucket = index
+		}
+	}
 
 	for i, existing := range bucket {
 		if existing.ID != nil && existing.ID.Cmp(contact.ID) == 0 {
-			copy(bucket[i:], bucket[i+1:])
-			bucket[len(bucket)-1] = contact
-			n.KBuckets[index] = bucket
+			if len(bucket) > 1 {
+				// move the value to the bottom of the list
+				copy(bucket[i:], bucket[i+1:])
+				bucket[len(bucket)-1] = contact
+				n.KBuckets[index] = bucket
+			}
 
 			n.mu.Unlock()
 			return false
@@ -164,40 +175,35 @@ func (n *Node) addToBucket(contact NodeRef) bool {
 	return false
 }
 
-func (n *Node) findClosestNode(targetID *big.Int) NodeRef {
+func (n *Node) findClosestNodes(targetID *big.Int) []NodeRef {
 	n.AssertIsKademlia()
 
 	if targetID == nil {
-		return NodeRef{}
+		return []NodeRef{}
 	}
 
 	n.mu.RLock()
 	defer n.mu.RUnlock()
 
-	var closest NodeRef
-	var closestDistance *big.Int
-
-	for _, bucket := range n.KBuckets {
-		for _, contact := range bucket {
-			if contact.ID == nil || contact.sameNode(n.SelfRef) {
-				continue
-			}
-
-			distance := new(big.Int).Xor(
-				contact.ID,
-				targetID,
-			)
-
-			if closestDistance == nil ||
-				distance.Cmp(closestDistance) < 0 {
-
-				closest = contact
-				closestDistance = distance
-			}
-		}
+	if len(n.KBuckets) == 0 {
+		return []NodeRef{}
 	}
 
-	return closest
+	index := n.bucketIndex(targetID)
+	bucketList := []NodeRef{}
+	copy(n.KBuckets[index], bucketList)
+	if bucketList == nil {
+		closestIndex := n.MaxBucket
+		for bIndex := range n.KBuckets {
+			if bIndex < closestIndex {
+				closestIndex = bIndex
+			}
+		}
+
+		copy(n.KBuckets[closestIndex], bucketList)
+	}
+
+	return bucketList
 }
 
 func (n *Node) FindNode(req FindNodeRequest, reply *FindNodeReply) error {
@@ -211,38 +217,20 @@ func (n *Node) FindNode(req FindNodeRequest, reply *FindNodeReply) error {
 		n.addToBucket(req.Sender)
 	}
 
-	closest := n.findClosestNode(req.TargetID)
+	closestNodes := n.findClosestNodes(req.TargetID)
 
-	selfDistance := new(big.Int).Xor(
-		n.SelfRef.ID,
-		req.TargetID,
-	)
-
-	if closest.ID == nil {
-		closest = n.SelfRef
-	} else {
-		contactDistance := new(big.Int).Xor(
-			closest.ID,
-			req.TargetID,
-		)
-
-		if selfDistance.Cmp(contactDistance) < 0 {
-			closest = n.SelfRef
-		}
-	}
-
-	reply.Closest = closest
+	reply.KBucket = closestNodes
 
 	return nil
 }
 
-func (n *Node) askFindNode(contact NodeRef, targetID *big.Int) (NodeRef, error) {
+func (n *Node) askFindNode(contact NodeRef, targetID *big.Int) ([]NodeRef, error) {
 	if contact.ID == nil {
-		return NodeRef{}, fmt.Errorf("contact has no ID")
+		return []NodeRef{}, fmt.Errorf("contact has no ID")
 	}
 
 	if targetID == nil {
-		return NodeRef{}, fmt.Errorf("target ID is nil")
+		return []NodeRef{}, fmt.Errorf("target ID is nil")
 	}
 
 	request := FindNodeRequest{
@@ -254,14 +242,10 @@ func (n *Node) askFindNode(contact NodeRef, targetID *big.Int) (NodeRef, error) 
 
 	err := call(contact, "Chord.FindNode", request, &reply)
 	if err != nil {
-		return NodeRef{}, err
+		return []NodeRef{}, err
 	}
 
-	if reply.Closest.ID == nil {
-		return NodeRef{}, fmt.Errorf("remote node returned an empty contact")
-	}
-
-	return reply.Closest, nil
+	return reply.KBucket, nil
 }
 
 func (n *Node) kademliaLookup(
@@ -273,47 +257,89 @@ func (n *Node) kademliaLookup(
 		return NodeRef{}, fmt.Errorf("target ID is nil")
 	}
 
-	current := n.findClosestNode(targetID)
-
-	if current.ID == nil {
-		current = n.SelfRef
+	currentNodes := n.findClosestNodes(targetID)
+	if len(currentNodes) == 0 {
+		return n.SelfRef, nil
 	}
 
-	visited := make(map[string]bool)
+	closestNode := currentNodes[0]
+	closestDistance := new(big.Int).Xor(
+		closestNode.ID,
+		targetID,
+	)
+
+	visited := make(map[string]struct{})
 
 	for {
-		visited[current.ID.String()] = true
-
-		next, err := n.askFindNode(current, targetID)
-		if err != nil {
-			return current, fmt.Errorf(
-				"failed to query node %s: %w",
-				current.ID.String(),
-				err,
+		if len(currentNodes) == 0 {
+			thisDistance := new(big.Int).Xor(
+				n.SelfRef.ID,
+				targetID,
 			)
+
+			// check if this node was actually closer than the one we heard back
+			if thisDistance.Cmp(closestDistance) < 0 {
+				return n.SelfRef, nil
+			}
+			return closestNode, nil
 		}
 
-		currentDistance := new(big.Int).Xor(
-			current.ID,
-			targetID,
-		)
+		var wg sync.WaitGroup
+		newNodes := make(map[NodeRef]struct{})
+		newNodeMu := sync.Mutex{}
+		numCreatedThreads := 0
 
-		nextDistance := new(big.Int).Xor(
-			next.ID,
-			targetID,
-		)
+		// kick off alpha number of lookups concurrently
+		for i := range alpha {
+			if len(currentNodes) > i {
+				nextNode := currentNodes[i]
+				// skip if we already visited this node
+				if _, ok := visited[nextNode.ID.String()]; ok {
+					continue
+				}
+				visited[nextNode.ID.String()] = struct{}{}
+				numCreatedThreads += 1
 
-		if nextDistance.Cmp(currentDistance) >= 0 {
-			return current, nil
+				// add another go routine to wait for
+				wg.Add(1)
+				go func() {
+					nextNodes, _ := n.askFindNode(currentNodes[i], targetID)
+					newNodeMu.Lock()
+					for _, node := range nextNodes {
+						newNodes[node] = struct{}{}
+					}
+					newNodeMu.Unlock()
+					wg.Done()
+				}()
+			}
 		}
 
-		if visited[next.ID.String()] {
-			return current, nil
+		// wait on the requests we made
+		wg.Wait()
+
+		// remove the nodes we just kicked off from our check list
+		currentNodes = slices.Delete(currentNodes, 0, numCreatedThreads)
+
+		// check the responses we got back from this round of lookups
+		for node := range newNodes {
+			nextDistance := new(big.Int).Xor(
+				node.ID,
+				targetID,
+			)
+
+			// ignore this node we heard back if we already visited it
+			if _, ok := visited[node.ID.String()]; ok {
+				continue
+			}
+
+			// only add this node to the list to check if it contains a closer node
+			if nextDistance.Cmp(closestDistance) < 0 {
+				closestDistance = nextDistance
+				closestNode = node
+
+				currentNodes = append(currentNodes, node)
+			}
 		}
-
-		n.addToBucket(next)
-
-		current = next
 	}
 }
 

@@ -39,7 +39,8 @@ type Node struct {
 
 	// used for the Kademlia implementation, if specified
 	IsKademlia bool
-	KBuckets   [IDBits][]NodeRef
+	KBuckets   map[int][]NodeRef
+	MaxBucket  int
 }
 
 // Creates empty ring with 1 node initialized to null or itself

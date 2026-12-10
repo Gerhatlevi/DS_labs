@@ -140,8 +140,8 @@ func main() {
 	var chordIp = flag.String("ja", "", "The IP address of the machine running a Chord node. The Chord client will join this node’s ring. Represented as an ASCII string (e.g., 128.8.126.63). Must be specified if --jp is specified.")
 	var chordPort = flag.Int("jp", 0, "The port that an existing Chord node is bound to and listening on. The Chord client will join this node’s ring. Represented as a base-10 integer. Must be specified if --ja is specified.")
 	var stabilizeMs = flag.Int64("ts", 100, "The time in milliseconds between invocations of ‘stabilize’. Represented as a base-10 integer. Must be a value in the range of [1,60000].")
-	var fixFingersMs = flag.Int64("tff", 10, "The time in milliseconds between invocations of ‘fix fingers’. Represented as a base-10 integer. Must be a value in the range of [1,60000].")
-	var checkPredecessorMs = flag.Int64("tcp", 100, "The time in milliseconds between invocations of ‘check predecessor’. Represented as a base-10 integer. Must be a value in the range of [1,60000].")
+	var fixFingersMs = flag.Int64("tff", 100, "The time in milliseconds between invocations of ‘fix fingers’. Represented as a base-10 integer. Must be a value in the range of [1,60000].")
+	var checkPredecessorMs = flag.Int64("tcp", 1000, "The time in milliseconds between invocations of ‘check predecessor’. Represented as a base-10 integer. Must be a value in the range of [1,60000].")
 	var numSuccessors = flag.Int("r", 1, "The number of successors maintained by the Chord client. Represented as a base-10 integer. Must be a value in the range of [1,32].")
 	var clientID = flag.String("i", "", "The identifier (ID) assigned to the Chord client which will override the ID computed by the SHA1 sum of the client’s IP address and port number. If not given, uses the hash of the concatenated ip and port '<ip>:<port>''.")
 	var useKademlia = flag.Bool("k", false, "Specifies if Kademlia should be used for the routing instead of Chord")
@@ -194,6 +194,8 @@ func main() {
 
 	if *useKademlia {
 		node.IsKademlia = true
+		node.KBuckets = make(map[int][]NodeRef)
+		node.MaxBucket = -1
 	}
 
 	if *visualize {
