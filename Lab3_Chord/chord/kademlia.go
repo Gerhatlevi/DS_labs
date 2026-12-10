@@ -190,18 +190,53 @@ func (n *Node) findClosestNodes(targetID *big.Int) []NodeRef {
 	}
 
 	index := n.bucketIndex(targetID)
-	bucketList := []NodeRef{}
-	copy(n.KBuckets[index], bucketList)
-	if bucketList == nil {
-		closestIndex := n.MaxBucket
-		for bIndex := range n.KBuckets {
-			if bIndex < closestIndex {
-				closestIndex = bIndex
+
+	bucketList := make([]NodeRef, 0, K)
+
+	addBucket := func(bucketIndex int) bool {
+		contacts, exists := n.KBuckets[bucketIndex]
+		if !exists {
+			return false
+		}
+
+		for _, contact := range contacts {
+			bucketList = append(bucketList, contact)
+
+			if len(bucketList) == K {
+				return true
 			}
 		}
 
-		copy(n.KBuckets[closestIndex], bucketList)
+		return false
 	}
+
+	if addBucket(index) {
+		return bucketList
+	}
+
+	for distance := 1; distance < IDBits; distance++ {
+		lower := index - distance
+		upper := index + distance
+
+		if lower >= 0 {
+			if addBucket(lower) {
+				return bucketList
+			}
+		}
+
+		if upper < IDBits-1 {
+			if addBucket(upper) {
+				return bucketList
+			}
+		}
+
+		if lower < 0 && upper > IDBits-1 {
+			break
+		}
+	}
+
+	// Last resort the other side of the tree
+	addBucket(IDBits - 1)
 
 	return bucketList
 }
