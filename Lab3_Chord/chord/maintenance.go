@@ -275,19 +275,20 @@ func (n *Node) stabilize() bool {
 
 // Updates predecessor if the candidate is more correct than current
 func (n *Node) Notify(req NotifyRequest, reply *Success) error {
-	n.mu.Lock()
-	defer n.mu.Unlock()
 
 	candidate := req.Node
 	reply.Success = false
 
+	n.mu.Lock()
 	if n.Predecessor == nil {
 		pred := candidate
 		n.Predecessor = &pred
 		reply.Success = true
+		n.mu.Unlock()
 		return nil
 	} else if n.Predecessor.sameNode(candidate) {
 		reply.Success = true
+		n.mu.Unlock()
 		return nil
 	}
 
@@ -296,6 +297,7 @@ func (n *Node) Notify(req NotifyRequest, reply *Success) error {
 		n.Predecessor = &pred
 		reply.Success = true
 	}
+	n.mu.Unlock()
 
 	if n.IsKademlia {
 		n.addToBucket(candidate)
@@ -369,9 +371,6 @@ func (n *Node) checkPredecessor() bool {
 // NOTE: we do not need any mutexes here because it will always respond
 // true unless this node is down
 func (n *Node) Ping(req *PingRequest, reply *PingReply) error {
-	if req.Sender.ID != nil && n.IsKademlia {
-		n.addToBucket(req.Sender)
-	}
 	reply.Alive = true
 	reply.Token = req.Token
 	return nil
