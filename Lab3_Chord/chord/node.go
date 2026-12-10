@@ -116,7 +116,7 @@ func (n *Node) JoinTransfer(req JoinTransferRequest, reply *JoinTransferReply) e
 
 // New node joins looks for its successor and sets everything to it
 func (n *Node) join(bootstrap NodeRef, r int) error {
-	succNode, err := n.find(n.SelfRef.ID, bootstrap)
+	succNode, err, _ := n.find(n.SelfRef.ID, bootstrap)
 	if err != nil {
 		return fmt.Errorf("could not join ring: %w", err)
 	}

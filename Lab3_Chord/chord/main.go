@@ -19,6 +19,8 @@ const FingerTableSize = 160 //number of bits in hash,  Keysize in bits, from the
 var two = big.NewInt(2)
 var hashMod = new(big.Int).Exp(two, big.NewInt(FingerTableSize), nil)
 
+var SHOW_METRICS = false
+
 // Networking Stuff, partly from previous lab
 func call(node NodeRef, method string, request interface{}, reply interface{}) error {
 	client, err := rpc.DialHTTP("tcp", node.Address())
@@ -146,7 +148,10 @@ func main() {
 	var clientID = flag.String("i", "", "The identifier (ID) assigned to the Chord client which will override the ID computed by the SHA1 sum of the client’s IP address and port number. If not given, uses the hash of the concatenated ip and port '<ip>:<port>''.")
 	var useKademlia = flag.Bool("k", false, "Specifies if Kademlia should be used for the routing instead of Chord")
 	var visualize = flag.Bool("v", false, "Determines whether or not to dump the IDs to a file to be used for visualizing the Chord ring")
+	var metrics = flag.Bool("m", false, "Determines whether or not to print the metrics for lookups")
 	flag.Parse()
+
+	SHOW_METRICS = *metrics
 
 	if *ipAddr == "" {
 		log.Fatal("-a ipAddress must be provided")

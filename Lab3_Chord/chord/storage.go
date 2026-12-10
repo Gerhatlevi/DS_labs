@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"log"
 	"math/big"
 	"os"
 	"path/filepath"
@@ -92,7 +93,7 @@ func (n *Node) StoreFileRobust(path string) error {
 	filename := filepath.Base(path)
 	key := hashString(filename)
 
-	owner, err := n.find(key, n.SelfRef)
+	owner, err, _ := n.find(key, n.SelfRef)
 	if err != nil {
 		return fmt.Errorf("could not find file owner: %w", err)
 	}
@@ -238,13 +239,16 @@ func (n *Node) Lookup(filename string) error {
 	tried := make([]NodeRef, 0)
 
 	// 1. Find and try the original owner.
-	owner, findErr := n.find(key, selfRef)
+	owner, findErr, iterations := n.find(key, selfRef)
 
 	if findErr == nil && owner.ID != nil {
 		contents, found, err := n.tryGetFile(owner, filename)
 		tried = appendUniqueNode(tried, owner)
 
 		if err == nil && found {
+			if SHOW_METRICS {
+				log.Printf("Chord lookup took %d iterations", iterations)
+			}
 			printFoundFile(owner, contents)
 			return nil
 		}
@@ -270,8 +274,12 @@ func (n *Node) Lookup(filename string) error {
 
 				contents, found, err := n.tryGetFile(candidate, filename)
 				tried = appendUniqueNode(tried, candidate)
+				iterations += 1
 
 				if err == nil && found {
+					if SHOW_METRICS {
+						log.Printf("Chord lookup took %d iterations", iterations)
+					}
 					printFoundFile(candidate, contents)
 					return nil
 				}
@@ -302,8 +310,12 @@ func (n *Node) Lookup(filename string) error {
 
 					contents, found, err := n.tryGetFile(candidate, filename)
 					tried = appendUniqueNode(tried, candidate)
+					iterations += 1
 
 					if err == nil && found {
+						if SHOW_METRICS {
+							log.Printf("Chord lookup took %d iterations", iterations)
+						}
 						printFoundFile(candidate, contents)
 						return nil
 					}
@@ -320,8 +332,12 @@ func (n *Node) Lookup(filename string) error {
 
 		contents, found, err := n.tryGetFile(candidate, filename)
 		tried = appendUniqueNode(tried, candidate)
+		iterations += 1
 
 		if err == nil && found {
+			if SHOW_METRICS {
+				log.Printf("Chord lookup took %d iterations", iterations)
+			}
 			printFoundFile(candidate, contents)
 			return nil
 		}

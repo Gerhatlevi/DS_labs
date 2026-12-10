@@ -98,7 +98,6 @@ func (n *Node) GetPredecessor(req Empty, reply *NodeReply) error {
 
 // Verifies immediate successor, if that has a better predecessor than that will be n's new immediate successor
 func (n *Node) stabilize() bool {
-	//log.Print("stabilizing")
 	n.mu.RLock()
 
 	oldSuccessors := append(
@@ -322,7 +321,7 @@ func (n *Node) fixFingers() bool {
 	targetID := jump(n.SelfRef.ID, n.NextFinger)
 
 	n.mu.Unlock()
-	successor, err := n.find(targetID, n.SelfRef)
+	successor, err, _ := n.find(targetID, n.SelfRef)
 	if err != nil {
 		//log.Println("Could not fix finger:", err)
 		return false
@@ -336,7 +335,6 @@ func (n *Node) fixFingers() bool {
 
 // Pings predecessor whether its still alive or nah
 func (n *Node) checkPredecessor() bool {
-	//log.Print("checking predecessor")
 	n.mu.Lock()
 
 	if n.Predecessor == nil || n.Predecessor.sameNode(n.SelfRef) {

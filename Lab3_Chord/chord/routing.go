@@ -133,7 +133,7 @@ func (n *Node) closestPrecedingNode(id *big.Int) NodeRef {
 // find iteratively searches the Chord ring for the successor of id.
 // It starts at the given node and follows referrals until the owner is found.
 // NOTE: find is thread safe and will lock the existing n.mu mutex
-func (n *Node) find(id *big.Int, start NodeRef) (NodeRef, error) {
+func (n *Node) find(id *big.Int, start NodeRef) (NodeRef, error, int) {
 	current := start
 
 	const maxSteps = 256
@@ -166,12 +166,12 @@ func (n *Node) find(id *big.Int, start NodeRef) (NodeRef, error) {
 					"lookup failed contacting %s: %w",
 					current.IpAddr,
 					err,
-				)
+				), i
 			}
 		}
 
 		if reply.Found {
-			return reply.Node, nil
+			return reply.Node, nil, i + 1
 		}
 
 		nextNode := reply.Node
@@ -180,7 +180,7 @@ func (n *Node) find(id *big.Int, start NodeRef) (NodeRef, error) {
 			return NodeRef{}, fmt.Errorf(
 				"node %s returned an invalid referral",
 				current.Address(),
-			)
+			), i
 		}
 
 		current = nextNode
@@ -189,5 +189,5 @@ func (n *Node) find(id *big.Int, start NodeRef) (NodeRef, error) {
 	return NodeRef{}, fmt.Errorf(
 		"lookup failed: exceeded maximum of %d steps",
 		maxSteps,
-	)
+	), maxSteps
 }

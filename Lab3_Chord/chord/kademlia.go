@@ -323,7 +323,9 @@ func (n *Node) kademliaLookup(
 				return n.SelfRef, nil
 			}
 
-			log.Printf("Kademlia lookup took %d iterations\n", numIterations)
+			if SHOW_METRICS {
+				log.Printf("Kademlia lookup took %d iterations\n", numIterations)
+			}
 			return closestNode, nil
 		}
 
@@ -407,11 +409,13 @@ func (n *Node) linearSweep(startNode NodeRef, filename string) (NodeRef, []byte,
 		visited[id] = true
 
 		contents, found, err := n.tryGetFile(current, filename)
-		if err != nil {
-			return NodeRef{}, nil, err
-		}
+		/*if err != nil {
+		return NodeRef{}, nil, err
+		}*/
 		if found {
-			log.Printf("Kademlia linear sweep required %d iterations\n", numIterations)
+			if SHOW_METRICS {
+				log.Printf("Kademlia linear sweep required %d iterations\n", numIterations)
+			}
 			return current, contents, nil
 		}
 
@@ -420,7 +424,10 @@ func (n *Node) linearSweep(startNode NodeRef, filename string) (NodeRef, []byte,
 		var reply SuccessorListReply
 		err = call(current, "Chord.GetSuccessorList", Empty{}, &reply)
 		if err != nil {
-			return NodeRef{}, nil, err
+			// if we failed to get the file, substitute with our successor list
+			n.mu.RLock()
+			reply.Successors = n.Successors
+			n.mu.RUnlock()
 		}
 
 		if len(reply.Successors) == 0 {
@@ -436,10 +443,7 @@ func (n *Node) linearSweep(startNode NodeRef, filename string) (NodeRef, []byte,
 
 			visited[successor.ID.String()] = true
 
-			contents, found, err := n.tryGetFile(successor, filename)
-			if err != nil {
-				return NodeRef{}, nil, err
-			}
+			contents, found, _ := n.tryGetFile(successor, filename)
 			if found {
 				return successor, contents, nil
 			}
