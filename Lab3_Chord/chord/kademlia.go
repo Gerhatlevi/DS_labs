@@ -191,6 +191,7 @@ func (n *Node) findClosestNodes(targetID *big.Int) []NodeRef {
 
 	index := n.bucketIndex(targetID)
 
+	seenList := make(map[NodeRef]struct{})
 	bucketList := make([]NodeRef, 0, K)
 
 	addBucket := func(bucketIndex int) bool {
@@ -200,7 +201,11 @@ func (n *Node) findClosestNodes(targetID *big.Int) []NodeRef {
 		}
 
 		for _, contact := range contacts {
-			bucketList = append(bucketList, contact)
+			// ensure we get back a unique list of nodes
+			if _, ok := seenList[contact]; !ok {
+				bucketList = append(bucketList, contact)
+				seenList[contact] = struct{}{}
+			}
 
 			if len(bucketList) == K {
 				return true
@@ -305,6 +310,7 @@ func (n *Node) kademliaLookup(
 
 	visited := make(map[string]struct{})
 
+	numIterations := 0
 	for {
 		if len(currentNodes) == 0 {
 			thisDistance := new(big.Int).Xor(
@@ -316,8 +322,12 @@ func (n *Node) kademliaLookup(
 			if thisDistance.Cmp(closestDistance) < 0 {
 				return n.SelfRef, nil
 			}
+
+			log.Printf("Kademlia lookup took %d iterations\n", numIterations)
 			return closestNode, nil
 		}
+
+		numIterations += 1
 
 		var wg sync.WaitGroup
 		newNodes := make(map[NodeRef]struct{})
@@ -382,6 +392,7 @@ func (n *Node) linearSweep(startNode NodeRef, filename string) (NodeRef, []byte,
 	current := startNode
 	visited := make(map[string]bool)
 
+	numIterations := 0
 	for {
 		if current.ID == nil {
 			return NodeRef{}, nil, fmt.Errorf("invalid node reference")
@@ -400,8 +411,11 @@ func (n *Node) linearSweep(startNode NodeRef, filename string) (NodeRef, []byte,
 			return NodeRef{}, nil, err
 		}
 		if found {
+			log.Printf("Kademlia linear sweep required %d iterations\n", numIterations)
 			return current, contents, nil
 		}
+
+		numIterations += 1
 
 		var reply SuccessorListReply
 		err = call(current, "Chord.GetSuccessorList", Empty{}, &reply)

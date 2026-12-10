@@ -98,6 +98,7 @@ func (n *Node) GetPredecessor(req Empty, reply *NodeReply) error {
 
 // Verifies immediate successor, if that has a better predecessor than that will be n's new immediate successor
 func (n *Node) stabilize() bool {
+	//log.Print("stabilizing")
 	n.mu.RLock()
 
 	oldSuccessors := append(
@@ -201,13 +202,15 @@ func (n *Node) stabilize() bool {
 
 	if r > 1 {
 		for _, candidate := range remoteSuccessors {
-			newSuccessors = appendUniqueNode(
-				newSuccessors,
-				candidate,
-			)
+			if !candidate.sameNode(self) {
+				newSuccessors = appendUniqueNode(
+					newSuccessors,
+					candidate,
+				)
 
-			if len(newSuccessors) >= r {
-				break
+				if len(newSuccessors) >= r {
+					break
+				}
 			}
 		}
 	}
@@ -275,7 +278,6 @@ func (n *Node) stabilize() bool {
 
 // Updates predecessor if the candidate is more correct than current
 func (n *Node) Notify(req NotifyRequest, reply *Success) error {
-
 	candidate := req.Node
 	reply.Success = false
 
@@ -334,6 +336,7 @@ func (n *Node) fixFingers() bool {
 
 // Pings predecessor whether its still alive or nah
 func (n *Node) checkPredecessor() bool {
+	//log.Print("checking predecessor")
 	n.mu.Lock()
 
 	if n.Predecessor == nil || n.Predecessor.sameNode(n.SelfRef) {

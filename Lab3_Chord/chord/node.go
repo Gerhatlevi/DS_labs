@@ -185,6 +185,7 @@ func (n *Node) join(bootstrap NodeRef, r int) error {
 	return nil
 }
 
+// printNodeInfo is a nice helper function for pretty printing a node
 func (node *NodeRef) printNodeInfo() {
 	id := "<nil>"
 	if node.ID != nil {
@@ -195,6 +196,8 @@ func (node *NodeRef) printNodeInfo() {
 		id, node.IpAddr, node.IpPort)
 }
 
+// sameNode is a very useful function that compares a node b with the
+// provided NodeRef a for this function.
 func (a *NodeRef) sameNode(b NodeRef) bool {
 	if a.IpAddr != b.IpAddr || a.IpPort != b.IpPort {
 		return false
@@ -207,6 +210,8 @@ func (a *NodeRef) sameNode(b NodeRef) bool {
 	return a.ID.Cmp(b.ID) == 0
 }
 
+// PrintState is a nice printer function to demonstrate correctness when running
+// the Chord nodes which should get called as a command PrintState.
 func (n *Node) PrintState() {
 	n.mu.Lock()
 	defer n.mu.Unlock()
