@@ -38,10 +38,7 @@ func (n *Node) startServer() error {
 	}
 
 	rpc.HandleHTTP()
-	address := net.JoinHostPort(
-		n.SelfRef.IpAddr,
-		fmt.Sprintf("%d", n.SelfRef.IpPort),
-	)
+	address := fmt.Sprintf(":%d", n.SelfRef.IpPort)
 
 	listener, err := net.Listen("tcp", address)
 	if err != nil {
@@ -233,7 +230,7 @@ func main() {
 	// start the server in a different go routine
 	go func() {
 		if err := node.startServer(); err != nil {
-			log.Fatal("Failed to start server at provided port: %s", err)
+			log.Fatalf("Failed to start server at provided port: %s", err)
 		}
 	}()
 
