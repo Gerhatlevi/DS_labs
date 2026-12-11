@@ -14,3 +14,6 @@ FROM alpine:latest
 
 WORKDIR /app
 COPY --from=builder /app/chord .
+
+# create a few test files for storing
+RUN echo "test" > test && echo "hello world" > hello_test
