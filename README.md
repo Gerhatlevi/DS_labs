@@ -23,3 +23,10 @@ This lab implements the [Chord paper](http://www.cs.berkeley.edu/~istoica/papers
 which is a simple distributed storage system. There are additional advanced sections that include merging Chord
 and Kademlia which is based on the [paper](https://pdos.csail.mit.edu/~petar/papers/maymounkov-kademlia-lncs.pdf).
 Kademlia is another peer-to-peer distributed hash table which aims to outperform Chord.
+
+### Lab 4: RAFT
+
+A replicated service achieves fault tolerance by storing complete copies of its state (i.e., data) on multiple
+replica servers. Replication allows the service to continue operating even if some of its servers experience
+ failures (crashes or a broken or flaky network). The challenge is that failures may cause the replicas to
+ hold differing copies of the data. This lab implements the core of RAFT [paper](https://pdos.csail.mit.edu/6.824/papers/raft-extended.pdf).

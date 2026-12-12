@@ -1,0 +1,17 @@
+# basic environment file to be used for running the map reduce model in distributed mode
+export DEBUG=true
+export UNIXSOCK=false
+# default if running via docker and the coordinator job is spun up first
+export COORDINATOR_ADDRESS=172.17.0.2:1234
+#export COORDINATOR_ADDRESS=localhost:1234
+# this will take the default interface ip addr if not supplied, must be set if running
+# docker on a machine and port forwarding. This ip addr must be of the machine which other
+# workers must be able to route to.
+export WORKER_IP_ADDR=""
+# defaults to 5555 and then increments by default if not supplied and many workers are running
+# on the same machine. Limit default is 100 before it runs out of ports to check.
+export WORKER_RPC_PORT=""
+# STRAGGLE_RATE is in milliseconds and introduces some sleeps by this rate throughout the map
+# and reduce tasks. This should not really be incremented more than 1000 (1 second) or it will
+# be doing a lot of sleeping and waiting around before the worker terminates.
+export STRAGGLE_RATE=0

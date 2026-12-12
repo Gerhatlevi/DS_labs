@@ -1,0 +1,6 @@
+# basic environment file to be used for running the map reduce model in distributed mode
+export DEBUG=true
+export UNIXSOCK=false
+# NOTE: remove the following line to use the default 10s backup job timeout
+export USE_LATE=true
+export RPC_PORT=1234
