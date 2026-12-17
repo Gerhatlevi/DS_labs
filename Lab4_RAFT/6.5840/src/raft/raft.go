@@ -101,6 +101,8 @@ type Raft struct {
 	//------------ Volatile Leader State Variables -----------
 	nextIndex  []int
 	matchIndex []int
+
+	applyCh chan ApplyMsg
 }
 
 // return currentTerm and whether this server
@@ -274,6 +276,7 @@ func (rf *Raft) AppendEntries(args *AppendEntriesArgs, reply *AppendEntriesReply
 
 	reply.Term = rf.currentTerm
 	reply.Success = false
+	reply.NextIndex = len(rf.log)
 
 	if args.Term < rf.currentTerm {
 		return
@@ -291,7 +294,56 @@ func (rf *Raft) AppendEntries(args *AppendEntriesArgs, reply *AppendEntriesReply
 	)
 
 	reply.Term = rf.currentTerm
+
+	if args.PrevLogIndex >= len(rf.log) {
+		reply.NextIndex = len(rf.log)
+		return
+	}
+
+	if rf.log[args.PrevLogIndex].Term != args.PrevLogTerm {
+		conflictTerm := rf.log[args.PrevLogIndex].Term
+		index := args.PrevLogIndex
+
+		for index > 0 && rf.log[index-1].Term == conflictTerm {
+			index--
+		}
+
+		reply.NextIndex = index
+		return
+	}
+
+	for i, entry := range args.Entries {
+		index := args.PrevLogIndex + 1 + i
+
+		if index >= len(rf.log) {
+			break
+		}
+
+		if rf.log[index].Term != entry.Term {
+			rf.log = rf.log[:index]
+			break
+		}
+	}
+
+	existing := args.PrevLogIndex + 1
+
+	for i := 0; i < len(args.Entries); i++ {
+		index := existing + i
+
+		if index >= len(rf.log) {
+			rf.log = append(rf.log, args.Entries[i])
+		}
+	}
+
+	if args.LeaderCommit > rf.commitIndex {
+		lastIndex := len(rf.log) - 1
+
+		rf.commitIndex = min(args.LeaderCommit, lastIndex)
+	}
+
 	reply.Success = true
+	reply.NextIndex = len(rf.log)
+	reply.MatchIndex = len(rf.log) - 1
 }
 
 func (rf *Raft) sendAppendEntries(
@@ -344,7 +396,8 @@ func (rf *Raft) startElection() {
 	if votes >= majority {
 		rf.mu.Lock()
 		if rf.state == STATE_CANDIDATE && rf.currentTerm == term {
-			rf.state = STATE_LEADER
+			rf.becomeLeaderLocked()
+			go rf.HeartBeatsRoutine()
 		}
 		rf.mu.Unlock()
 		return
@@ -394,7 +447,8 @@ func (rf *Raft) startElection() {
 				votes++
 
 				if votes >= majority {
-					rf.state = STATE_LEADER
+					rf.becomeLeaderLocked()
+					go rf.HeartBeatsRoutine()
 				}
 			}
 		}(server)
@@ -418,29 +472,153 @@ func (rf *Raft) HeartBeatsRoutine() {
 		}
 
 		go func(server int) {
-			args := AppendEntriesArgs{
-				Term:     term,
-				LeaderID: rf.me,
+			rf.mu.Lock()
+
+			if rf.state != STATE_LEADER ||
+				rf.currentTerm != term {
+				rf.mu.Unlock()
+				return
 			}
+
+			next := rf.nextIndex[server]
+
+			if next < 1 {
+				next = 1
+			}
+
+			if next > len(rf.log) {
+				next = len(rf.log)
+			}
+
+			prevIndex := next - 1
+
+			entries := make(
+				[]*LogEntry,
+				len(rf.log[next:]),
+			)
+
+			copy(entries, rf.log[next:])
+
+			args := AppendEntriesArgs{
+				Term:         term,
+				LeaderID:     rf.me,
+				PrevLogIndex: prevIndex,
+				PrevLogTerm:  rf.log[prevIndex].Term,
+				Entries:      entries,
+				LeaderCommit: rf.commitIndex,
+			}
+
+			rf.mu.Unlock()
 
 			reply := AppendEntriesReply{}
 
-			if rf.sendAppendEntries(
+			ok := rf.sendAppendEntries(
 				server,
 				&args,
 				&reply,
-			) {
-				rf.mu.Lock()
-				defer rf.mu.Unlock()
+			)
 
-				if reply.Term > rf.currentTerm {
-					rf.currentTerm = reply.Term
-					rf.state = STATE_FOLLOWER
-					rf.votedFor = -1
+			if !ok {
+				return
+			}
+
+			rf.mu.Lock()
+			defer rf.mu.Unlock()
+
+			if reply.Term > rf.currentTerm {
+				rf.currentTerm = reply.Term
+				rf.state = STATE_FOLLOWER
+				rf.votedFor = -1
+				return
+			}
+
+			if rf.state != STATE_LEADER ||
+				rf.currentTerm != term {
+				return
+			}
+
+			if reply.Success {
+				match := args.PrevLogIndex + len(args.Entries)
+
+				if match > rf.matchIndex[server] {
+					rf.matchIndex[server] = match
+				}
+
+				rf.nextIndex[server] =
+					rf.matchIndex[server] + 1
+
+				rf.updateCommitIndex()
+			} else {
+				rf.nextIndex[server] = reply.NextIndex
+
+				if rf.nextIndex[server] < 1 {
+					rf.nextIndex[server] = 1
 				}
 			}
 		}(server)
 	}
+}
+
+func (rf *Raft) updateCommitIndex() {
+	for index := len(rf.log) - 1; index > rf.commitIndex; index-- {
+		if rf.log[index].Term != rf.currentTerm {
+			continue
+		}
+
+		count := 1
+
+		for peer := range rf.peers {
+			if peer != rf.me &&
+				rf.matchIndex[peer] >= index {
+				count++
+			}
+		}
+
+		if count > len(rf.peers)/2 {
+			rf.commitIndex = index
+			break
+		}
+	}
+}
+
+func (rf *Raft) applier() {
+	for !rf.killed() {
+		rf.mu.Lock()
+
+		if rf.lastApplied < rf.commitIndex {
+			rf.lastApplied++
+
+			index := rf.lastApplied
+			entry := rf.log[index]
+
+			msg := ApplyMsg{
+				CommandValid: true,
+				Command:      entry.Command,
+				CommandIndex: index,
+			}
+
+			rf.mu.Unlock()
+
+			rf.applyCh <- msg
+		} else {
+			rf.mu.Unlock()
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+}
+
+func (rf *Raft) becomeLeaderLocked() {
+	rf.state = STATE_LEADER
+
+	lastIndex := len(rf.log)
+
+	for i := range rf.peers {
+		rf.nextIndex[i] = lastIndex
+		rf.matchIndex[i] = 0
+	}
+
+	rf.matchIndex[rf.me] = lastIndex - 1
+	rf.nextIndex[rf.me] = lastIndex
 }
 
 // the service using Raft (e.g. a k/v server) wants to start
@@ -456,13 +634,29 @@ func (rf *Raft) HeartBeatsRoutine() {
 // term. the third return value is true if this server believes it is
 // the leader.
 func (rf *Raft) Start(command interface{}) (int, int, bool) {
-	index := -1
-	term := -1
-	isLeader := true
+	rf.mu.Lock()
+	defer rf.mu.Unlock()
 
-	// Your code here (2B).
+	if rf.state != STATE_LEADER || rf.killed() {
+		return -1, rf.currentTerm, false
+	}
 
-	return index, term, isLeader
+	term := rf.currentTerm
+
+	rf.log = append(rf.log, &LogEntry{
+		Term:    term,
+		Command: command,
+	})
+
+	index := len(rf.log) - 1
+
+	rf.matchIndex[rf.me] = index
+	rf.nextIndex[rf.me] = index + 1
+
+	rf.updateCommitIndex()
+	go rf.HeartBeatsRoutine()
+
+	return index, term, true
 }
 
 // the tester doesn't halt goroutines created by Raft after each test,
@@ -508,8 +702,7 @@ func (rf *Raft) ticker() {
 
 		// pause for a random amount of time between 50 and 350
 		// milliseconds.
-		ms := 50 + (rand.Int63() % 300)
-		time.Sleep(time.Duration(ms) * time.Millisecond)
+		time.Sleep(50 * time.Millisecond)
 	}
 }
 
@@ -528,6 +721,7 @@ func Make(peers []*labrpc.ClientEnd, me int,
 	rf.peers = peers
 	rf.persister = persister
 	rf.me = me
+	rf.applyCh = applyCh
 
 	// NOTE: we will need to load from persistent storage later
 	rf.currentTerm = 0
@@ -536,7 +730,12 @@ func Make(peers []*labrpc.ClientEnd, me int,
 	rf.votedFor = -1
 	rf.state = STATE_FOLLOWER
 
-	rf.log = make([]*LogEntry, 0)
+	rf.nextIndex = make([]int, len(peers))
+	rf.matchIndex = make([]int, len(peers))
+
+	rf.log = []*LogEntry{
+		{Term: 0, Command: nil},
+	}
 
 	rf.electionDeadline = time.Now().Add(
 		randomElectionTimeout(),
@@ -547,6 +746,7 @@ func Make(peers []*labrpc.ClientEnd, me int,
 
 	// start ticker goroutine to start elections
 	go rf.ticker()
+	go rf.applier()
 
 	return rf
 }
