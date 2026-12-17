@@ -341,7 +341,7 @@ func (rf *Raft) startElection() {
 
 	rf.mu.Unlock()
 
-	if votes > majority {
+	if votes >= majority {
 		rf.mu.Lock()
 		if rf.state == STATE_CANDIDATE && rf.currentTerm == term {
 			rf.state = STATE_LEADER
@@ -393,7 +393,7 @@ func (rf *Raft) startElection() {
 			if reply.VoteGranted {
 				votes++
 
-				if votes > majority {
+				if votes >= majority {
 					rf.state = STATE_LEADER
 				}
 			}
