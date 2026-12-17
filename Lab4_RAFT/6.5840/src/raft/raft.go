@@ -59,6 +59,14 @@ type ApplyMsg struct {
 	Command      interface{}
 	CommandIndex int
 
+	// These come from the paper for the ApplyMsg RPC. Not entirely positive we need these though?
+	Term         uint64
+	LeaderId     int
+	PrevLogIndex uint64
+	PrevLogTerm  uint64
+	Entries      []string
+	LeaderCommit uint64
+
 	// For 2D:
 	SnapshotValid bool
 	Snapshot      []byte
@@ -90,7 +98,18 @@ type Raft struct {
 	electionDeadline time.Time
 	// Look at the paper's Figure 2 for a description of what
 	// state a Raft server must maintain.
-
+	// NOTE: this is not self stabilizing and we can run into overflow here, we accept that in this basic implementation
+	// all of the monotonically increasing values in the state can overflow and break this whole system
+	//------------ Persistent State Variables ----------------
+	currentTerm uint64
+	votedFor    int      // NOTE: use signed int here since ids are just indices into peers
+	log         []string // NOTE: I have no idea what is actually being stored in the log yet lol
+	//-------------- Volatile State Variables ----------------
+	commitIndex uint64
+	lastApplied uint64
+	//------------ Volatile Leader State Variables -----------
+	nextIndex  []uint64
+	matchIndex []uint64
 }
 
 // return currentTerm and whether this server
@@ -519,10 +538,12 @@ func Make(peers []*labrpc.ClientEnd, me int,
 	rf.persister = persister
 	rf.me = me
 
-	// Your initialization code here (2A, 2B, 2C).
-	rf.state = STATE_FOLLOWER
+	// NOTE: we will need to load from persistent storage later
 	rf.currentTerm = 0
+	rf.commitIndex = 0
+	rf.lastApplied = 0
 	rf.votedFor = -1
+	rf.state = STATE_FOLLOWER
 
 	rf.log = make([]*LogEntry, 0)
 

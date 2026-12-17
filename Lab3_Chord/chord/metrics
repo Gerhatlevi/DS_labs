@@ -1,0 +1,51 @@
+### 4 nodes
+#### Chord
+3 iter 130 ms
+3 iter 167 ms
+1 iter 68 ms
+1 iter 47 ms
+2 iter 113 ms
+2 iter 201 ms
+2 iter 200 ms
+2 iter 121 ms
+
+#### Kademlia
+avg
+1 iter (0 sweep) 103 ms
+1 iter (0 sweep) 84 ms
+2 iter (0 sweep) 80 ms
+1 iter (0 sweep) 28 ms
+
+### 8 nodes
+#### Chord
+avg 2 iter
+1 iter 132 ms
+2 iter 192 ms
+2 iter 320 ms
+2 iter 96 ms
+2 iter 230 ms
+2 iter 96 ms
+2 iter 210 ms
+2 iter 193 ms
+
+#### Kademlia
+3 iter 1.2 s
+3 iter 739 ms
+3 iter 411 ms
+2 iter 317 ms
+
+### 16 nodes
+#### Chord
+4 iter 619 ms
+3 iter 2.3 s
+1 iter 186 ms
+3 iter 3.2 s
+3 iter 1.5 s
+4 iter 172 ms
+3 iter 308 ms
+2 iter 347 ms
+4 iter 609 ms
+
+#### Kademlia
+
+sudo docker run -p 5555:5555 -it --entrypoint sh yakobh/distributed-systems-labs:chord
